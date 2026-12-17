@@ -295,7 +295,7 @@ void ModInit(bool injected) {
     if (ParseRes(Opt(L"R6V2MOD_RES"), w, h)) { g.cfg.width = w; g.cfg.height = h; }
     std::wstring fps = Opt(L"R6V2MOD_FPS");
     if (!fps.empty()) g.cfg.fpsCap = _wtoi(fps.c_str());
-    if (g.test && g.cfg.mode == WindowMode::Fullscreen) g.cfg.mode = WindowMode::Windowed;
+    if (g.test) g.cfg.mode = WindowMode::Windowed; // test: always windowed, and offscreen (see PlaceMainWindow)
     g.shotDir = Opt(L"R6V2MOD_SHOTDIR");
     if (!g.shotDir.empty() && g.shotDir.back() != L'\\') g.shotDir += L'\\';
     g.shotAt = Opt(L"R6V2MOD_SHOTAT");

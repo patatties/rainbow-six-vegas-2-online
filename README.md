@@ -6,13 +6,14 @@ Goals: modern resolutions and ultrawide (Hor+ FOV and aspect-correct HUD/menus),
 
 **This repo contains no game files.** You need your own legally obtained copy of the game. No original Ubisoft files are shipped and no copy protection is bypassed.
 
-Status: **v0.1.4** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
+Status: **v0.1.5** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
 
 ## How it works
 
 - `R6V2Launcher.exe` finds the vanilla folder (see below), starts `Binaries\R6Vegas2_Game.exe` suspended, injects `r6v2mod.dll` in memory and resumes it. The game's writable ini's, logs and profiles are redirected to `Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\{config,logs,saves}`.
 - `r6v2mod.dll` sets PerMonitorV2 DPI awareness, hooks D3D9 for the chosen resolution/window mode/fps cap and the small `mod vX.Y.Z` text in the main menu, fixes the 1-count mouse bug at high fps, adds Hor+ FOV/aspect, routes all file writes to My Games and provides the Steam virtual LAN (via `r6v2net.exe`, Spacewar app 480).
 - v0.1.4: the VFS also hooks the file APIs of `wxmsw262u.dll` and `MSVCR80.dll` (the CRT path used by wxWidgets `_wopen`/`_wread`/`_wstat64`), so menu images such as `KellerGame\Splash\Splash.bmp` load from the repack `.bins` instead of failing with "file does not exist".
+- v0.1.5: `--test` is now completely invisible on the desktop: every top-level window (the D3D window and the wxWidgets splash, also via the window APIs of `wxmsw262u.dll`) is placed beyond the right edge of all monitors as a no-activate tool window, and test mode always uses windowed mode. The offscreen window still gets a real D3D9 device (an inactive desktop cannot create one), so automated runs exercise the same rendering path without showing anything on screen (AGENTS.md 8).
 - `R6V2Launcher.exe` checks GitHub Releases at start, verifies SHA-256 against `checksums.txt` and updates its own folder in place. Offline or a bad checksum: the current version just starts.
 - `dinput8.dll` is an optional proxy build for manual installs next to the game exe (not needed normally).
 
