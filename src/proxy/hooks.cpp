@@ -3,6 +3,8 @@
 // the game's writable files (ini files, User, logs, profiles) to Documents\My Games.
 #include "state.h"
 #include "log.h"
+#include "vfs.h"
+#include <tlhelp32.h>
 #include <mutex>
 #include <set>
 #include <cwctype>
@@ -131,13 +133,49 @@ using GetFileAttributesExW_t = BOOL(WINAPI*)(LPCWSTR, GET_FILEEX_INFO_LEVELS, LP
 using DeleteFileW_t = BOOL(WINAPI*)(LPCWSTR);
 using MoveFileW_t = BOOL(WINAPI*)(LPCWSTR, LPCWSTR);
 using FindFirstFileW_t = HANDLE(WINAPI*)(LPCWSTR, LPWIN32_FIND_DATAW);
+using GetFileAttributesA_t = DWORD(WINAPI*)(LPCSTR);
+using GetFileAttributesExA_t = BOOL(WINAPI*)(LPCSTR, GET_FILEEX_INFO_LEVELS, LPVOID);
+using FindFirstFileA_t = HANDLE(WINAPI*)(LPCSTR, LPWIN32_FIND_DATAA);
+using ReadFile_t = BOOL(WINAPI*)(HANDLE, LPVOID, DWORD, LPDWORD, LPOVERLAPPED);
+using SetFilePointer_t = DWORD(WINAPI*)(HANDLE, LONG, PLONG, DWORD);
+using SetFilePointerEx_t = BOOL(WINAPI*)(HANDLE, LARGE_INTEGER, PLARGE_INTEGER, DWORD);
+using GetFileSize_t = DWORD(WINAPI*)(HANDLE, LPDWORD);
+using GetFileSizeEx_t = BOOL(WINAPI*)(HANDLE, PLARGE_INTEGER);
+using GetFileInfoBH_t = BOOL(WINAPI*)(HANDLE, LPBY_HANDLE_FILE_INFORMATION);
+using CloseHandle_t = BOOL(WINAPI*)(HANDLE);
+using CreateFileMapping_t = HANDLE(WINAPI*)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCWSTR);
+using CreateFileMappingA_t = HANDLE(WINAPI*)(HANDLE, LPSECURITY_ATTRIBUTES, DWORD, DWORD, DWORD, LPCSTR);
+using MapViewOfFile_t = LPVOID(WINAPI*)(HANDLE, DWORD, DWORD, DWORD, SIZE_T);
+using MapViewOfFileEx_t = LPVOID(WINAPI*)(HANDLE, DWORD, DWORD, DWORD, SIZE_T, LPVOID);
+using UnmapViewOfFile_t = BOOL(WINAPI*)(LPCVOID);
+using FindClose_t = BOOL(WINAPI*)(HANDLE);
+using FindNextFileW_t = BOOL(WINAPI*)(HANDLE, LPWIN32_FIND_DATAW);
+using FindNextFileA_t = BOOL(WINAPI*)(HANDLE, LPWIN32_FIND_DATAA);
 static CreateFileW_t oCreateFileW = CreateFileW;
 static CreateFileA_t oCreateFileA = CreateFileA;
 static GetFileAttributesW_t oGetFileAttributesW = GetFileAttributesW;
+static GetFileAttributesA_t oGetFileAttributesA = GetFileAttributesA;
 static GetFileAttributesExW_t oGetFileAttributesExW = GetFileAttributesExW;
+static GetFileAttributesExA_t oGetFileAttributesExA = GetFileAttributesExA;
 static DeleteFileW_t oDeleteFileW = DeleteFileW;
 static MoveFileW_t oMoveFileW = MoveFileW;
 static FindFirstFileW_t oFindFirstFileW = FindFirstFileW;
+static FindFirstFileA_t oFindFirstFileA = FindFirstFileA;
+static ReadFile_t oReadFile = ReadFile;
+static SetFilePointer_t oSetFilePointer = SetFilePointer;
+static SetFilePointerEx_t oSetFilePointerEx = SetFilePointerEx;
+static GetFileSize_t oGetFileSize = GetFileSize;
+static GetFileSizeEx_t oGetFileSizeEx = GetFileSizeEx;
+static GetFileInfoBH_t oGetFileInformationByHandle = GetFileInformationByHandle;
+static CloseHandle_t oCloseHandle = CloseHandle;
+static CreateFileMapping_t oCreateFileMappingW = CreateFileMappingW;
+static CreateFileMappingA_t oCreateFileMappingA = CreateFileMappingA;
+static MapViewOfFile_t oMapViewOfFile = MapViewOfFile;
+static MapViewOfFileEx_t oMapViewOfFileEx = MapViewOfFileEx;
+static UnmapViewOfFile_t oUnmapViewOfFile = UnmapViewOfFile;
+static FindClose_t oFindClose = FindClose;
+static FindNextFileW_t oFindNextFileW = FindNextFileW;
+static FindNextFileA_t oFindNextFileA = FindNextFileA;
 
 static bool IsWrite(DWORD access, DWORD disp) {
     return (access & (GENERIC_WRITE | FILE_WRITE_DATA | FILE_APPEND_DATA | GENERIC_ALL)) ||
@@ -148,25 +186,74 @@ static HANDLE WINAPI hCreateFileW(LPCWSTR name, DWORD access, DWORD share, LPSEC
                                   DWORD flags, HANDLE tmpl) {
     std::wstring r = Redirect(name);
     NoteMapOpen(name);
-    if (IsWrite(access, disp)) NoteWrite(name, r.empty() ? nullptr : r.c_str());
-    return oCreateFileW(r.empty() ? name : r.c_str(), access, share, sa, disp, flags, tmpl);
+    bool write = IsWrite(access, disp);
+    if (write) NoteWrite(name, r.empty() ? nullptr : r.c_str());
+    if (!r.empty()) return oCreateFileW(r.c_str(), access, share, sa, disp, flags, tmpl);
+    if (VfsActive()) {
+        if (write) { VfsPrepareWrite(name); return oCreateFileW(name, access, share, sa, disp, flags, tmpl); }
+        HANDLE vh = nullptr;
+        if (VfsTryOpen(name, access, disp, flags, &vh)) return vh;
+    }
+    return oCreateFileW(name, access, share, sa, disp, flags, tmpl);
 }
 static HANDLE WINAPI hCreateFileA(LPCSTR name, DWORD access, DWORD share, LPSECURITY_ATTRIBUTES sa, DWORD disp,
                                   DWORD flags, HANDLE tmpl) {
     std::wstring w = name ? Widen(name) : L"";
     std::wstring r = Redirect(w.c_str());
     NoteMapOpen(w.c_str());
-    if (IsWrite(access, disp)) NoteWrite(w.c_str(), r.empty() ? nullptr : r.c_str());
+    bool write = IsWrite(access, disp);
+    if (write) NoteWrite(w.c_str(), r.empty() ? nullptr : r.c_str());
     if (!r.empty()) return oCreateFileW(r.c_str(), access, share, sa, disp, flags, tmpl);
+    if (VfsActive()) {
+        if (write) { VfsPrepareWrite(w.c_str()); return oCreateFileA(name, access, share, sa, disp, flags, tmpl); }
+        HANDLE vh = nullptr;
+        if (VfsTryOpen(w.c_str(), access, disp, flags, &vh)) return vh;
+    }
     return oCreateFileA(name, access, share, sa, disp, flags, tmpl);
 }
 static DWORD WINAPI hGetFileAttributesW(LPCWSTR name) {
     std::wstring r = Redirect(name);
-    return oGetFileAttributesW(r.empty() ? name : r.c_str());
+    if (!r.empty()) return oGetFileAttributesW(r.c_str());
+    DWORD a = 0; uint64_t sz = 0;
+    if (VfsActive() && VfsGetAttributes(name, &a, &sz)) return a;
+    return oGetFileAttributesW(name);
+}
+static DWORD WINAPI hGetFileAttributesA(LPCSTR name) {
+    std::wstring w = name ? Widen(name) : L"";
+    std::wstring r = Redirect(w.c_str());
+    if (!r.empty()) return oGetFileAttributesW(r.c_str());
+    DWORD a = 0; uint64_t sz = 0;
+    if (VfsActive() && VfsGetAttributes(w.c_str(), &a, &sz)) return a;
+    return oGetFileAttributesA(name);
 }
 static BOOL WINAPI hGetFileAttributesExW(LPCWSTR name, GET_FILEEX_INFO_LEVELS lvl, LPVOID info) {
     std::wstring r = Redirect(name);
-    return oGetFileAttributesExW(r.empty() ? name : r.c_str(), lvl, info);
+    if (!r.empty()) return oGetFileAttributesExW(r.c_str(), lvl, info);
+    DWORD a = 0; uint64_t sz = 0;
+    if (VfsActive() && lvl == GetFileExInfoStandard && VfsGetAttributes(name, &a, &sz)) {
+        auto* d = static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(info);
+        memset(d, 0, sizeof *d);
+        d->dwFileAttributes = a;
+        d->nFileSizeHigh = (DWORD)(sz >> 32);
+        d->nFileSizeLow = (DWORD)sz;
+        return TRUE;
+    }
+    return oGetFileAttributesExW(name, lvl, info);
+}
+static BOOL WINAPI hGetFileAttributesExA(LPCSTR name, GET_FILEEX_INFO_LEVELS lvl, LPVOID info) {
+    std::wstring w = name ? Widen(name) : L"";
+    std::wstring r = Redirect(w.c_str());
+    if (!r.empty()) return oGetFileAttributesExW(r.c_str(), lvl, info);
+    DWORD a = 0; uint64_t sz = 0;
+    if (VfsActive() && lvl == GetFileExInfoStandard && VfsGetAttributes(w.c_str(), &a, &sz)) {
+        auto* d = static_cast<WIN32_FILE_ATTRIBUTE_DATA*>(info);
+        memset(d, 0, sizeof *d);
+        d->dwFileAttributes = a;
+        d->nFileSizeHigh = (DWORD)(sz >> 32);
+        d->nFileSizeLow = (DWORD)sz;
+        return TRUE;
+    }
+    return oGetFileAttributesExA(name, lvl, info);
 }
 static BOOL WINAPI hDeleteFileW(LPCWSTR name) {
     std::wstring r = Redirect(name);
@@ -185,18 +272,169 @@ static CreateDirectoryA_t oCreateDirectoryA = CreateDirectoryA;
 static BOOL WINAPI hCreateDirectoryW(LPCWSTR name, LPSECURITY_ATTRIBUTES sa) {
     std::wstring r = Redirect(name);
     NoteWrite(name, r.empty() ? nullptr : r.c_str());
-    return oCreateDirectoryW(r.empty() ? name : r.c_str(), sa);
+    if (!r.empty()) return oCreateDirectoryW(r.c_str(), sa);
+    if (VfsActive()) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (VfsGetAttributes(name, &a, &sz) && (a & FILE_ATTRIBUTE_DIRECTORY)) return TRUE;
+        VfsEnsureParents(name);
+    }
+    return oCreateDirectoryW(name, sa);
 }
 static BOOL WINAPI hCreateDirectoryA(LPCSTR name, LPSECURITY_ATTRIBUTES sa) {
     std::wstring w = name ? Widen(name) : L"";
     std::wstring r = Redirect(w.c_str());
     NoteWrite(w.c_str(), r.empty() ? nullptr : r.c_str());
     if (!r.empty()) return oCreateDirectoryW(r.c_str(), sa);
+    if (VfsActive()) {
+        DWORD a = 0; uint64_t sz = 0;
+        if (VfsGetAttributes(w.c_str(), &a, &sz) && (a & FILE_ATTRIBUTE_DIRECTORY)) return TRUE;
+        VfsEnsureParents(w.c_str());
+    }
     return oCreateDirectoryA(name, sa);
 }
 static HANDLE WINAPI hFindFirstFileW(LPCWSTR name, LPWIN32_FIND_DATAW fd) {
     std::wstring r = Redirect(name);
-    return oFindFirstFileW(r.empty() ? name : r.c_str(), fd);
+    if (!r.empty()) return oFindFirstFileW(r.c_str(), fd);
+    HANDLE vh = nullptr;
+    if (VfsActive() && VfsFindFirst(name, fd, &vh)) return vh;
+    return oFindFirstFileW(name, fd);
+}
+static void ConvFind(const WIN32_FIND_DATAW& w, WIN32_FIND_DATAA& a) {
+    memset(&a, 0, sizeof a);
+    a.dwFileAttributes = w.dwFileAttributes;
+    a.ftCreationTime = w.ftCreationTime;
+    a.ftLastAccessTime = w.ftLastAccessTime;
+    a.ftLastWriteTime = w.ftLastWriteTime;
+    a.nFileSizeHigh = w.nFileSizeHigh;
+    a.nFileSizeLow = w.nFileSizeLow;
+    WideCharToMultiByte(CP_ACP, 0, w.cFileName, -1, a.cFileName, MAX_PATH, nullptr, nullptr);
+    WideCharToMultiByte(CP_ACP, 0, w.cAlternateFileName, -1, a.cAlternateFileName, 14, nullptr, nullptr);
+}
+static HANDLE WINAPI hFindFirstFileA(LPCSTR name, LPWIN32_FIND_DATAA fd) {
+    std::wstring w = name ? Widen(name) : L"";
+    std::wstring r = Redirect(w.c_str());
+    if (!r.empty()) return oFindFirstFileW(r.c_str(), reinterpret_cast<LPWIN32_FIND_DATAW>(fd)); // rare: A call on redirected path
+    if (VfsActive()) {
+        WIN32_FIND_DATAW wd{};
+        HANDLE vh = nullptr;
+        if (VfsFindFirst(w.c_str(), &wd, &vh)) { ConvFind(wd, *fd); return vh; }
+    }
+    return oFindFirstFileA(name, fd);
+}
+static BOOL WINAPI hFindNextFileW(HANDLE h, LPWIN32_FIND_DATAW fd) {
+    if (VfsIsFindHandle(h)) return VfsFindNext(h, fd) ? TRUE : FALSE;
+    return oFindNextFileW(h, fd);
+}
+static BOOL WINAPI hFindNextFileA(HANDLE h, LPWIN32_FIND_DATAA fd) {
+    if (VfsIsFindHandle(h)) {
+        WIN32_FIND_DATAW wd{};
+        if (!VfsFindNext(h, &wd)) return FALSE;
+        ConvFind(wd, *fd);
+        return TRUE;
+    }
+    return oFindNextFileA(h, fd);
+}
+static BOOL WINAPI hFindClose(HANDLE h) {
+    if (VfsFindClose(h)) return TRUE;
+    return oFindClose(h);
+}
+static BOOL WINAPI hCloseHandle(HANDLE h) {
+    if (VfsIsHandle(h) && VfsClose(h)) return TRUE;
+    return oCloseHandle(h);
+}
+static BOOL WINAPI hReadFile(HANDLE h, LPVOID buf, DWORD n, LPDWORD got, LPOVERLAPPED ov) {
+    if (VfsIsHandle(h)) {
+        if (ov) Log("vfs: ReadFile with OVERLAPPED on a virtual file (served synchronously)");
+        DWORD g = 0;
+        BOOL ok = VfsRead(h, buf, n, &g) ? TRUE : FALSE;
+        if (got) *got = g;
+        return ok;
+    }
+    return oReadFile(h, buf, n, got, ov);
+}
+static DWORD WINAPI hSetFilePointer(HANDLE h, LONG dist, PLONG high, DWORD method) {
+    if (VfsIsHandle(h)) {
+        int64_t d = (int64_t)dist;
+        if (high) d |= ((int64_t)*high << 32);
+        int64_t np = 0;
+        if (!VfsSeek(h, d, method, &np)) return INVALID_SET_FILE_POINTER;
+        if (high) *high = (LONG)((uint64_t)np >> 32);
+        return (DWORD)((uint64_t)np & 0xFFFFFFFFu);
+    }
+    return oSetFilePointer(h, dist, high, method);
+}
+static BOOL WINAPI hSetFilePointerEx(HANDLE h, LARGE_INTEGER dist, PLARGE_INTEGER newPos, DWORD method) {
+    if (VfsIsHandle(h)) {
+        int64_t np = 0;
+        if (!VfsSeek(h, dist.QuadPart, method, &np)) return FALSE;
+        if (newPos) newPos->QuadPart = np;
+        return TRUE;
+    }
+    return oSetFilePointerEx(h, dist, newPos, method);
+}
+static DWORD WINAPI hGetFileSize(HANDLE h, LPDWORD high) {
+    if (VfsIsHandle(h)) {
+        uint64_t sz = 0;
+        if (!VfsSize(h, &sz)) return INVALID_FILE_SIZE;
+        if (high) *high = (DWORD)(sz >> 32);
+        return (DWORD)(sz & 0xFFFFFFFFu);
+    }
+    return oGetFileSize(h, high);
+}
+static BOOL WINAPI hGetFileSizeEx(HANDLE h, PLARGE_INTEGER sz) {
+    if (VfsIsHandle(h)) {
+        uint64_t s = 0;
+        if (!VfsSize(h, &s)) return FALSE;
+        sz->QuadPart = (LONGLONG)s;
+        return TRUE;
+    }
+    return oGetFileSizeEx(h, sz);
+}
+static BOOL WINAPI hGetFileInformationByHandle(HANDLE h, LPBY_HANDLE_FILE_INFORMATION info) {
+    if (VfsIsHandle(h)) return VfsInfo(h, info) ? TRUE : FALSE;
+    return oGetFileInformationByHandle(h, info);
+}
+static HANDLE WINAPI hCreateFileMappingW(HANDLE h, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCWSTR name) {
+    if (VfsIsHandle(h)) {
+        HANDLE m = nullptr;
+        if (VfsCreateMapping(h, &m)) return m;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    return oCreateFileMappingW(h, sa, prot, hi, lo, name);
+}
+static HANDLE WINAPI hCreateFileMappingA(HANDLE h, LPSECURITY_ATTRIBUTES sa, DWORD prot, DWORD hi, DWORD lo, LPCSTR name) {
+    if (VfsIsHandle(h)) {
+        HANDLE m = nullptr;
+        if (VfsCreateMapping(h, &m)) return m;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    return oCreateFileMappingA(h, sa, prot, hi, lo, name);
+}
+static LPVOID WINAPI hMapViewOfFile(HANDLE hMap, DWORD access, DWORD hi, DWORD lo, SIZE_T bytes) {
+    if (VfsIsMapHandle(hMap)) {
+        uint64_t off = ((uint64_t)hi << 32) | lo;
+        void* p = nullptr;
+        if (VfsMapView(hMap, off, bytes, &p)) return p;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    return oMapViewOfFile(hMap, access, hi, lo, bytes);
+}
+static LPVOID WINAPI hMapViewOfFileEx(HANDLE hMap, DWORD access, DWORD hi, DWORD lo, SIZE_T bytes, LPVOID base) {
+    if (VfsIsMapHandle(hMap)) {
+        uint64_t off = ((uint64_t)hi << 32) | lo;
+        void* p = nullptr;
+        if (VfsMapView(hMap, off, bytes, &p)) return p;
+        SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+        return nullptr;
+    }
+    return oMapViewOfFileEx(hMap, access, hi, lo, bytes, base);
+}
+static BOOL WINAPI hUnmapViewOfFile(LPCVOID p) {
+    if (VfsUnmapView(const_cast<void*>(p))) return TRUE;
+    return oUnmapViewOfFile(p);
 }
 
 // --------------------------------------------------------------- window ----
@@ -497,10 +735,23 @@ static LONG WINAPI hChangeDisplaySettingsExW(LPCWSTR dev, DEVMODEW* dm, HWND w, 
     return oChangeDisplaySettingsExW(dev, dm, w, fl, p);
 }
 
+static void PatchEverywhere(const char* dll, const char* fn, void* hook) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return;
+    MODULEENTRY32W me{sizeof me};
+    HMODULE mainMod = GetModuleHandleW(nullptr);
+    for (BOOL ok = Module32FirstW(snap, &me); ok; ok = Module32NextW(snap, &me)) {
+        if (me.hModule == mainMod) continue;
+        PatchIat(me.hModule, dll, fn, hook);
+    }
+    CloseHandle(snap);
+}
 template <typename T>
 static void Hook(const char* dll, const char* fn, T hook, T& orig) {
     void* prev = PatchIat(GetModuleHandleW(nullptr), dll, fn, reinterpret_cast<void*>(hook));
     if (prev) orig = reinterpret_cast<T>(prev);
+    else if (!orig) orig = reinterpret_cast<T>(GetProcAddress(GetModuleHandleA(dll), fn));
+    // PatchEverywhere(dll, fn, reinterpret_cast<void*>(hook));
 }
 
 void InstallWin32Hooks() {
@@ -522,12 +773,30 @@ void InstallWin32Hooks() {
     Hook("KERNEL32.dll", "CreateFileW", hCreateFileW, oCreateFileW);
     Hook("KERNEL32.dll", "CreateFileA", hCreateFileA, oCreateFileA);
     Hook("KERNEL32.dll", "GetFileAttributesW", hGetFileAttributesW, oGetFileAttributesW);
+    Hook("KERNEL32.dll", "GetFileAttributesA", hGetFileAttributesA, oGetFileAttributesA);
     Hook("KERNEL32.dll", "GetFileAttributesExW", hGetFileAttributesExW, oGetFileAttributesExW);
+    Hook("KERNEL32.dll", "GetFileAttributesExA", hGetFileAttributesExA, oGetFileAttributesExA);
     Hook("KERNEL32.dll", "DeleteFileW", hDeleteFileW, oDeleteFileW);
     Hook("KERNEL32.dll", "MoveFileW", hMoveFileW, oMoveFileW);
     Hook("KERNEL32.dll", "FindFirstFileW", hFindFirstFileW, oFindFirstFileW);
+    Hook("KERNEL32.dll", "FindFirstFileA", hFindFirstFileA, oFindFirstFileA);
+    Hook("KERNEL32.dll", "FindNextFileW", hFindNextFileW, oFindNextFileW);
+    Hook("KERNEL32.dll", "FindNextFileA", hFindNextFileA, oFindNextFileA);
+    Hook("KERNEL32.dll", "FindClose", hFindClose, oFindClose);
     Hook("KERNEL32.dll", "CreateDirectoryW", hCreateDirectoryW, oCreateDirectoryW);
     Hook("KERNEL32.dll", "CreateDirectoryA", hCreateDirectoryA, oCreateDirectoryA);
+    Hook("KERNEL32.dll", "ReadFile", hReadFile, oReadFile);
+    Hook("KERNEL32.dll", "SetFilePointer", hSetFilePointer, oSetFilePointer);
+    Hook("KERNEL32.dll", "SetFilePointerEx", hSetFilePointerEx, oSetFilePointerEx);
+    Hook("KERNEL32.dll", "GetFileSize", hGetFileSize, oGetFileSize);
+    Hook("KERNEL32.dll", "GetFileSizeEx", hGetFileSizeEx, oGetFileSizeEx);
+    Hook("KERNEL32.dll", "GetFileInformationByHandle", hGetFileInformationByHandle, oGetFileInformationByHandle);
+    Hook("KERNEL32.dll", "CloseHandle", hCloseHandle, oCloseHandle);
+    Hook("KERNEL32.dll", "CreateFileMappingW", hCreateFileMappingW, oCreateFileMappingW);
+    Hook("KERNEL32.dll", "CreateFileMappingA", hCreateFileMappingA, oCreateFileMappingA);
+    Hook("KERNEL32.dll", "MapViewOfFile", hMapViewOfFile, oMapViewOfFile);
+    Hook("KERNEL32.dll", "MapViewOfFileEx", hMapViewOfFileEx, oMapViewOfFileEx);
+    Hook("KERNEL32.dll", "UnmapViewOfFile", hUnmapViewOfFile, oUnmapViewOfFile);
 
     Hook("USER32.dll", "CreateWindowExW", hCreateWindowExW, oCreateWindowExW);
     Hook("USER32.dll", "CreateWindowExA", hCreateWindowExA, oCreateWindowExA);

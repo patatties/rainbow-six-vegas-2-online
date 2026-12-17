@@ -48,7 +48,10 @@ static bool WriteSlot(ULONG_PTR* slot, void* v) {
 
 void* PatchIat(HMODULE mod, const char* dll, const char* func, void* hook) {
     ULONG_PTR* slot = FindSlot(mod, dll, func);
-    if (!slot) { Log("IAT: %s!%s not imported", dll, func); return nullptr; }
+    if (!slot) {
+        if (mod == GetModuleHandleW(nullptr)) Log("IAT: %s!%s not imported", dll, func);
+        return nullptr;
+    }
     void* prev = reinterpret_cast<void*>(*slot);
     if (prev == hook) return nullptr; // already ours: never chain to ourselves
     if (!WriteSlot(slot, hook)) return nullptr;

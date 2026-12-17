@@ -6,7 +6,7 @@ Goals: modern resolutions and ultrawide (Hor+ FOV and aspect-correct HUD/menus),
 
 **This repo contains no game files.** You need your own legally obtained copy of the game. No original Ubisoft files are shipped and no copy protection is bypassed.
 
-Status: **v0.1.2** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
+Status: **v0.1.3** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
 
 ## How it works
 

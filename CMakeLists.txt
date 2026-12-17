@@ -51,6 +51,7 @@ add_library(r6v2mod SHARED
     src/proxy/audio.cpp
     src/proxy/devtools.cpp
     src/proxy/steamnet.cpp
+    src/proxy/vfs.cpp
     src/proxy/log.cpp
     ${COMMON_SRC}
     ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
@@ -72,6 +73,7 @@ add_library(dinput8 SHARED
     src/proxy/audio.cpp
     src/proxy/devtools.cpp
     src/proxy/steamnet.cpp
+    src/proxy/vfs.cpp
     src/proxy/log.cpp
     ${COMMON_SRC}
     ${CMAKE_CURRENT_BINARY_DIR}/version.rc)

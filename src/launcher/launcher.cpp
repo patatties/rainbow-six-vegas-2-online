@@ -260,7 +260,7 @@ int wmain(int argc, wchar_t** argv) {
 
     Settings s = LoadSettings();
     bool changed = false, test = false, mute = false, noCapture = false, wait = true, prepareOnly = false, inject = true;
-    std::wstring gameDir, shotDir, shotAt, extra, dll, netLog, bcastFix, bcastLoop;
+    std::wstring gameDir, shotDir, shotAt, extra, dll, netLog, bcastFix, bcastLoop, vfsExe;
     bool diag = false;
     DWORD timeoutS = 0;
     bool steamNet = GetPrivateProfileIntW(L"steamnet", L"enabled", 1, SettingsPath().c_str()) != 0;
@@ -298,6 +298,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         else if (a == L"--steam-net-bridge") helper.bridge = next();
         else if (a == L"--vanilla" || a == L"--game-dir") gameDir = next();
+        else if (a == L"--vfs-exe") vfsExe = next();
         else if (a == L"--dll") dll = next();
         else if (a == L"--no-inject") inject = false;
         else if (a == L"--timeout") timeoutS = (DWORD)_wtoi(next().c_str());
@@ -409,6 +410,7 @@ int wmain(int argc, wchar_t** argv) {
     if (!bcastFix.empty()) SessionSet(L"R6V2MOD_BCASTFIX", bcastFix);
     if (!bcastLoop.empty()) SessionSet(L"R6V2MOD_BCASTLOOP", bcastLoop);
     SessionSet(L"R6V2MOD_STEAMNET", steamNet && inject ? L"1" : L"0");
+    if (!vfsExe.empty()) SessionSet(L"R6V2MOD_VFS_EXE", FullPath(vfsExe));
     if (hashOk) { SessionSet(L"exe_path", exe); SessionSet(L"exe_sha256", hash); }
 
     std::wstring gameArgs;

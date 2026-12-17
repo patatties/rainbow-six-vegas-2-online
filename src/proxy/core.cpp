@@ -5,6 +5,7 @@
 // All patches are in memory only; the exe on disk and its Steam wrapper are never touched.
 #include "state.h"
 #include "log.h"
+#include "vfs.h"
 #include "steamnet.h"
 #include <ws2tcpip.h>
 #include <unknwn.h>
@@ -246,9 +247,26 @@ static DWORD WINAPI Worker(LPVOID) {
 }
 
 // ------------------------------------------------------------------ init ----
+static LONG WINAPI CrashFilter(EXCEPTION_POINTERS* ep) {
+    auto* r = ep->ExceptionRecord;
+    auto* c = ep->ContextRecord;
+    HMODULE hm = nullptr;
+    wchar_t mod[MAX_PATH] = L"?";
+    if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCWSTR>(r->ExceptionAddress), &hm) && hm)
+        GetModuleFileNameW(hm, mod, MAX_PATH);
+    Log("CRASH code=%08lX addr=%p module=%ls", r->ExceptionCode, r->ExceptionAddress, mod);
+    auto* sp = reinterpret_cast<DWORD*>(c->Esp);
+    Log("CRASH stack: %p %p %p %p %p %p %p %p", sp[0], sp[1], sp[2], sp[3], sp[4], sp[5], sp[6], sp[7]);
+    Log("CRASH regs: eax=%08lX ebx=%08lX ecx=%08lX edx=%08lX esi=%08lX edi=%08lX ebp=%08lX esp=%08lX",
+        c->Eax, c->Ebx, c->Ecx, c->Edx, c->Esi, c->Edi, c->Ebp, c->Esp);
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
 void ModInit(bool injected) {
     InitializeCriticalSection(&g_diCs);
     LogOpen();
+    SetUnhandledExceptionFilter(CrashFilter);
     g.injected = injected;
     Log("R6 Vegas 2 mod v%s (%s) starting, pid %lu", MOD_VERSION, injected ? "injected r6v2mod.dll" : "dinput8 proxy",
         GetCurrentProcessId());
@@ -328,6 +346,12 @@ void ModInit(bool injected) {
     }
     Log("hash OK");
     g.patchesEnabled = true;
+    {
+        std::wstring vfsExe = Opt(L"R6V2MOD_VFS_EXE");
+        if (!vfsExe.empty()) LogW(L"vfs exe: %s", vfsExe.c_str());
+        if (!vfsExe.empty() && VfsInit(g.installRoot, vfsExe)) Log("vfs: game files served directly from the repack .exe/.bins");
+        else if (!vfsExe.empty()) Log("vfs: init failed, normal filesystem used");
+    }
     InstallWin32Hooks();
     InstallRegistryHooks();
     InstallNetHooks();
