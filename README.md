@@ -14,6 +14,7 @@ Status: **v0.1.6** — fresh start on the supplied ISO vanilla (retail 1.00). Wo
 - `r6v2mod.dll` sets PerMonitorV2 DPI awareness, hooks D3D9 for the chosen resolution/window mode/fps cap and the small `mod vX.Y.Z` text in the main menu, fixes the 1-count mouse bug at high fps, adds Hor+ FOV/aspect, routes all file writes to My Games and provides the Steam virtual LAN (via `r6v2net.exe`, Spacewar app 480).
 - v0.1.4: the VFS also hooks the file APIs of `wxmsw262u.dll` and `MSVCR80.dll` (the CRT path used by wxWidgets `_wopen`/`_wread`/`_wstat64`), so menu images such as `KellerGame\Splash\Splash.bmp` load from the repack `.bins` instead of failing with "file does not exist".
 - v0.1.5: `--test` is now completely invisible on the desktop: every top-level window (the D3D window and the wxWidgets splash, also via the window APIs of `wxmsw262u.dll`) is placed beyond the right edge of all monitors as a no-activate tool window, and test mode always uses windowed mode. The offscreen window still gets a real D3D9 device (an inactive desktop cannot create one), so automated runs exercise the same rendering path without showing anything on screen (AGENTS.md 8).
+- v0.1.6: the intro movies and the 10 s loading movie (`RainbowRun_MainMenu.bik`) block the game's main thread (the render thread keeps presenting frames), so Windows marks the window "not responding" after 5 s and offers to close the game if the player clicks the black loading screen (exit code `0xCFFFFFFF`). The mod now calls `DisableProcessWindowsGhosting()` so that dialog never appears; the game finishes loading and shows the menu. The VFS also reads ahead in 64 KB blocks for the game's 1 KB `.usdx` streaming reads (tens of thousands of `SetFilePointer`+`ReadFile` calls per package, very slow on OneDrive/HDD storage) and logs slow reads. If the window is hung and Present has stopped for 5 s, the mod dumps every thread's EIP and stack to `r6v2mod.log` once (`HANG:` lines).
 - `R6V2Launcher.exe` checks GitHub Releases at start, verifies SHA-256 against `checksums.txt` and updates its own folder in place. Offline or a bad checksum: the current version just starts.
 - `dinput8.dll` is an optional proxy build for manual installs next to the game exe (not needed normally).
 
@@ -47,6 +48,8 @@ R6V2Launcher.exe [--vanilla <folder>]
 Normal runs remember `--res`, `--mode`, `--fps`, `--vsync`, `--hor-plus`, `--hud-16x9`, `--show-version`, `--mouse-fix` in `config\r6v2mod.ini`. `--test` forces windowed, muted and no input capture, never shows dialogs and never changes saved settings (AGENTS.md section 8).
 
 Defaults: 1920x1080 borderless, fps cap 120, vsync off, Hor+ on, version text on, mouse fix on.
+
+QA hooks (environment variables, never set in normal use): `R6V2MOD_PARK=1` runs normal gameplay with every window parked offscreen (no test-mode side effects, no focus); `R6V2MOD_FAKEDESK=WxH` makes the game believe the desktop is WxH (for testing 2560x1440/3440x1440 on a smaller screen); `R6V2MOD_VFSLOG=1` logs VFS opens and large/streaming reads; `R6V2MOD_HANGTEST=1` writes a thread-stack dump 15 s after the window appears.
 
 ## Build
 

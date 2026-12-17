@@ -58,11 +58,15 @@ struct Entry {
 struct Bin {
     HANDLE h = INVALID_HANDLE_VALUE;
     uint64_t start = 0, dataSize = 0;
+    uint64_t curPos = ~0ull; // last file position of h (only used under g_mx)
 };
 
 struct VFile {
     const Entry* e = nullptr;
     uint64_t pos = 0;
+    std::vector<uint8_t> cache; // read-ahead block (lazy, see VfsRead)
+    uint64_t cacheOff = 0;
+    DWORD cacheLen = 0;
 };
 struct VMap {
     const Entry* e = nullptr;
@@ -163,13 +167,17 @@ bool ReadAtBin(int bi, uint64_t off, void* buf, size_t n) {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     LARGE_INTEGER li{};
     li.QuadPart = (LONGLONG)(sizeof(BinHeader) + off);
-    if (!pSetFilePointerEx(b.h, li, nullptr, FILE_BEGIN)) return false;
+    if (b.curPos != (uint64_t)li.QuadPart) {
+        if (!pSetFilePointerEx(b.h, li, nullptr, FILE_BEGIN)) { b.curPos = ~0ull; return false; }
+        b.curPos = (uint64_t)li.QuadPart;
+    }
     size_t done = 0;
     auto p = static_cast<uint8_t*>(buf);
     while (done < n) {
         DWORD got = 0;
-        if (!pReadFile(b.h, p + done, (DWORD)(n - done), &got, nullptr) || !got) return false;
+        if (!pReadFile(b.h, p + done, (DWORD)(n - done), &got, nullptr) || !got) { b.curPos = ~0ull; return false; }
         done += got;
+        b.curPos += got;
     }
     return true;
 }
@@ -261,7 +269,9 @@ bool Materialize(const Entry* e, const std::wstring& full) {
     pCloseHandle(o);
     return ok;
 }
+bool g_verboseLog = false;
 void NoteOpen(const std::wstring& rel, uint64_t size) {
+    if (g_verboseLog) { LogW(L"vfs open %s (%llu bytes)", rel.c_str(), size); return; }
     if (g_logged.size() < 400 && g_logged.insert(rel).second) LogW(L"vfs open %s (%llu bytes)", rel.c_str(), size);
 }
 bool WildMatch(const wchar_t* pat, const wchar_t* name, bool* matched) {
@@ -292,6 +302,7 @@ bool VfsInit(const std::wstring& installRoot, const std::wstring& repackExe) {
     if (repackExe.empty()) return false;
     LoadRealFns();
     std::lock_guard<std::recursive_mutex> lk(g_mx);
+    g_verboseLog = GetEnv(L"R6V2MOD_VFSLOG") == L"1";
     g_selfPath = FullPath(repackExe.c_str());
     g_root = Lower(StripTrail(FullPath(installRoot.c_str())));
     g_rootLen = g_root.size();
@@ -471,14 +482,64 @@ bool VfsIsHandle(HANDLE h) {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     return g_files.count(h) != 0;
 }
+// Read-ahead cache for small sequential reads. The game streams its .usdx packages in 1 KB
+// ReadFile calls (tens of thousands in a row); serving every one of them with its own
+// SetFilePointer+ReadFile on the .bin is very slow on OneDrive/HDD storage and can stall the
+// main thread for seconds (Windows: "not responding"). Small reads are now served from a
+// per-file block read ahead from the .bin.
+static const DWORD kCacheBlock = 64 * 1024;
+static const size_t kCacheBudget = 32 * 1024 * 1024;
+static size_t g_cacheBytes = 0;
+static LONGLONG Qpf() {
+    static LONGLONG f = 0;
+    if (!f) { LARGE_INTEGER li; QueryPerformanceFrequency(&li); f = li.QuadPart ? li.QuadPart : 1; }
+    return f;
+}
+
 bool VfsRead(HANDLE h, void* buf, DWORD n, DWORD* got) {
     std::lock_guard<std::recursive_mutex> lk(g_mx);
     auto it = g_files.find(h);
     if (it == g_files.end()) return false;
     VFile& f = it->second;
+    if (g_verboseLog && (n >= (1u << 22) || (f.e->path.size() > 4 && (_wcsicmp(f.e->path.c_str() + f.e->path.size() - 4, L".bik") == 0 || _wcsicmp(f.e->path.c_str() + f.e->path.size() - 5, L".usdx") == 0))))
+        LogW(L"vfs read %s pos=%llu n=%lu tid=%lu", f.e->path.c_str(), f.pos, n, GetCurrentThreadId());
     uint64_t avail = f.pos < f.e->size ? f.e->size - f.pos : 0;
     DWORD k = (DWORD)std::min<uint64_t>(n, avail);
-    bool ok = k == 0 || ReadEntryAt(f.e, f.pos, buf, k);
+    if (k == 0) {
+        if (got) *got = 0;
+        return true;
+    }
+    bool ok;
+    if (f.cacheLen && f.pos >= f.cacheOff && f.pos + k <= f.cacheOff + f.cacheLen) {
+        memcpy(buf, f.cache.data() + (f.pos - f.cacheOff), k);
+        ok = true;
+    } else if (k < kCacheBlock / 2) {
+        if (f.cache.empty() && g_cacheBytes + kCacheBlock <= kCacheBudget) {
+            f.cache.resize(kCacheBlock);
+            g_cacheBytes += kCacheBlock;
+        }
+        if (!f.cache.empty()) {
+            DWORD block = (DWORD)std::min<uint64_t>(kCacheBlock, f.e->size - f.pos);
+            LARGE_INTEGER t0, t1;
+            QueryPerformanceCounter(&t0);
+            ok = ReadEntryAt(f.e, f.pos, f.cache.data(), block);
+            QueryPerformanceCounter(&t1);
+            if (ok) {
+                f.cacheOff = f.pos;
+                f.cacheLen = block;
+                memcpy(buf, f.cache.data(), k);
+            } else {
+                f.cacheOff = 0;
+                f.cacheLen = 0;
+            }
+            double ms = double(t1.QuadPart - t0.QuadPart) * 1000.0 / double(Qpf());
+            if (ms > 200.0) LogW(L"vfs slow read %s pos=%llu n=%lu took %.0f ms", f.e->path.c_str(), f.pos, block, ms);
+        } else {
+            ok = ReadEntryAt(f.e, f.pos, buf, k);
+        }
+    } else {
+        ok = ReadEntryAt(f.e, f.pos, buf, k);
+    }
     if (ok) f.pos += k;
     if (got) *got = ok ? k : 0;
     if (!ok) SetLastError(ERROR_READ_FAULT);
@@ -542,6 +603,7 @@ bool VfsMapView(HANDLE hMap, uint64_t off, uint64_t bytes, void** outPtr) {
     if (off > m.size) return false;
     uint64_t avail = m.size - off;
     uint64_t n = (bytes == 0 || bytes > avail) ? avail : bytes;
+    if (g_verboseLog) LogW(L"vfs mapview %s off=%llu size=%llu", m.e->path.c_str(), off, n);
     void* p = VirtualAlloc(nullptr, (size_t)n, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!p) { LogW(L"vfs: VirtualAlloc %llu failed", n); return false; }
     if (n && !ReadEntryAt(m.e, off, p, (size_t)n)) { VirtualFree(p, 0, MEM_RELEASE); return false; }

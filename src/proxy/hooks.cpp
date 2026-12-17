@@ -474,9 +474,32 @@ static SetWindowLongW_t oSetWindowLongW = SetWindowLongW;
 
 static bool IsMain(HWND h) { return h && h == g.mainWnd; }
 
-// Test mode: park every top-level window of the game beyond the right edge of all monitors.
+// QA fake desktop (R6V2MOD_FAKEDESK): the game believes the screen is WxH while the real desktop is smaller.
+using GetSysMetrics_t = int(WINAPI*)(int);
+using GetDevCaps_t = int(WINAPI*)(HDC, int);
+static GetSysMetrics_t oGetSystemMetrics = GetSystemMetrics;
+static GetDevCaps_t oGetDeviceCaps = GetDeviceCaps;
+static int WINAPI hGetSystemMetrics(int idx) {
+    if (idx == SM_CXSCREEN && g.fakeDeskW > 0) return g.fakeDeskW;
+    if (idx == SM_CYSCREEN && g.fakeDeskH > 0) return g.fakeDeskH;
+    if (idx == SM_CXVIRTUALSCREEN && g.fakeDeskW > 0) return g.fakeDeskW;
+    if (idx == SM_CYVIRTUALSCREEN && g.fakeDeskH > 0) return g.fakeDeskH;
+    return oGetSystemMetrics(idx);
+}
+static int WINAPI hGetDeviceCaps(HDC dc, int idx) {
+    if (idx == HORZRES && g.fakeDeskW > 0) return g.fakeDeskW;
+    if (idx == VERTRES && g.fakeDeskH > 0) return g.fakeDeskH;
+    if (idx == 118 /*DESKTOPHORZRES*/ && g.fakeDeskW > 0) return g.fakeDeskW;
+    if (idx == 117 /*DESKTOPVERTRES*/ && g.fakeDeskH > 0) return g.fakeDeskH;
+    return oGetDeviceCaps(dc, idx);
+}
+
+// Test mode, or the QA park hook (normal mode, windows offscreen): never show a window on the desktop.
+static bool HideWnds() { return g.test || g.park; }
+
+// Test mode / park hook: park every top-level window of the game beyond the right edge of all monitors.
 static void TestOffscreen(HWND h, int w, int hgt) {
-    if (!g.test || !h) return;
+    if (!HideWnds() || !h) return;
     int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
     int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
     RECT r{0, 0, w, hgt};
@@ -526,17 +549,27 @@ void PlaceMainWindow(HWND hwnd, int clientW, int clientH) {
         Log("test: main window offscreen at %d,%d (%dx%d)", x, y, (int)(rc.right - rc.left), (int)(rc.bottom - rc.top));
         return;
     }
+    int x = 0, y = 0, w = 0, h = 0;
     if (g.cfg.mode == WindowMode::Windowed) {
         RECT rc{0, 0, clientW, clientH};
         DWORD st = (DWORD)GetWindowLongW(hwnd, GWL_STYLE), ex = (DWORD)GetWindowLongW(hwnd, GWL_EXSTYLE);
         AdjustWindowRectEx(&rc, st, FALSE, ex);
         RECT mon = MonitorRectFor(hwnd);
-        int x = mon.left + 32, y = mon.top + 32;
-        oSetWindowPos(hwnd, after, x, y, rc.right - rc.left, rc.bottom - rc.top, flags);
+        x = mon.left + 32; y = mon.top + 32; w = rc.right - rc.left; h = rc.bottom - rc.top;
     } else {
         RECT mon = MonitorRectFor(hwnd);
-        oSetWindowPos(hwnd, after, mon.left, mon.top, mon.right - mon.left, mon.bottom - mon.top, flags);
+        x = mon.left; y = mon.top; w = mon.right - mon.left; h = mon.bottom - mon.top;
     }
+    if (g.park) {
+        // QA park hook: exact normal-mode size/geometry, but beyond every monitor and never activated.
+        int vx = GetSystemMetrics(SM_XVIRTUALSCREEN), vw = GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        int vy = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        if (g.fakeDeskW > 0) { w = g.fakeDeskW; h = g.fakeDeskH; }
+        oSetWindowPos(hwnd, HWND_BOTTOM, vx + vw + 64, vy + 32, w, h, flags | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        Log("park: main window offscreen at %d,%d (%dx%d)", vx + vw + 64, vy + 32, w, h);
+        return;
+    }
+    oSetWindowPos(hwnd, after, x, y, w, h, flags);
 }
 
 // The game's viewport becomes the main window; a splash screen (UE3 shows one while loading) does not.
@@ -559,18 +592,18 @@ static HWND WINAPI hCreateWindowExW(DWORD ex, LPCWSTR cls, LPCWSTR title, DWORD 
         style = StyleFor(style);
         ex &= ~(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_STATICEDGE);
     }
-    // Test mode: no top-level window of the game may take focus, show on the screen or sit on top (splash included).
-    if (g.test && top) { ex &= ~WS_EX_TOPMOST; ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW; style &= ~WS_VISIBLE; }
+    // Test mode / park hook: no top-level window of the game may take focus, show on the screen or sit on top (splash included).
+    if (HideWnds() && top) { ex &= ~WS_EX_TOPMOST; ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW; style &= ~WS_VISIBLE; }
     HWND r = oCreateWindowExW(ex, cls, title, style, x, y, w, h, parent, menu, inst, param);
     LogW(L"CreateWindowExW cls=%s title=%s style=%08X->%08X ex=%08X->%08X %dx%d at %d,%d parent=%p -> %p%s",
          clsBuf, title ? title : L"", origStyle, style, origEx, ex, w, h, x, y, parent, r, candidate ? L" [main]" : L"");
     if (candidate && r) {
         g.mainWnd = r;
         PlaceMainWindow(r, g.cfg.width, g.cfg.height);
-    } else if (g.test && top && r) {
+    } else if (HideWnds() && top && r) {
         TestOffscreen(r, w, h); // splash and other top-level windows: also off the screen
     }
-    if (g.test && top && r && (origStyle & WS_VISIBLE)) {
+    if (HideWnds() && top && r && (origStyle & WS_VISIBLE)) {
         oShowWindow(r, SW_SHOWNOACTIVATE);
         if (!candidate) TestOffscreen(r, 0, 0);
         else oSetWindowPos(r, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
@@ -583,12 +616,12 @@ static HWND WINAPI hCreateWindowExA(DWORD ex, LPCSTR cls, LPCSTR title, DWORD st
     // The game uses the W variant for its viewport; A windows are only logged (and kept in the background in test mode).
     bool top = !parent && !(style & WS_CHILD);
     DWORD origStyle = style;
-    if (g.test && top) { ex &= ~WS_EX_TOPMOST; ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW; style &= ~WS_VISIBLE; }
+    if (HideWnds() && top) { ex &= ~WS_EX_TOPMOST; ex |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW; style &= ~WS_VISIBLE; }
     HWND r = oCreateWindowExA(ex, cls, title, style, x, y, w, h, parent, menu, inst, param);
     Log("CreateWindowExA cls=%s title=%s style=%08X %dx%d -> %p", (cls && HIWORD(cls)) ? cls : "#atom",
         title ? title : "", origStyle, w, h, r);
-    if (g.test && top && r) TestOffscreen(r, w, h);
-    if (g.test && top && r && (origStyle & WS_VISIBLE)) {
+    if (HideWnds() && top && r) TestOffscreen(r, w, h);
+    if (HideWnds() && top && r && (origStyle & WS_VISIBLE)) {
         oShowWindow(r, SW_SHOWNOACTIVATE);
         TestOffscreen(r, 0, 0);
     }
@@ -605,7 +638,7 @@ void AdoptMainWindow(HWND hwnd) {
     DWORD ns = StyleFor(st);
     DWORD ex = (DWORD)GetWindowLongW(hwnd, GWL_EXSTYLE);
     DWORD nex = ex & ~(WS_EX_WINDOWEDGE | WS_EX_CLIENTEDGE | WS_EX_DLGMODALFRAME | WS_EX_STATICEDGE);
-    if (g.test) nex = (nex & ~WS_EX_TOPMOST) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+    if (HideWnds()) nex = (nex & ~WS_EX_TOPMOST) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
     if (ns != st) oSetWindowLongW(hwnd, GWL_STYLE, (LONG)ns);
     if (nex != ex) oSetWindowLongW(hwnd, GWL_EXSTYLE, (LONG)nex);
     Log("main window style %08X->%08X ex %08X->%08X", st, ns, ex, nex);
@@ -617,14 +650,14 @@ static bool IsTopWindow(HWND h) {
 }
 
 static BOOL WINAPI hShowWindow(HWND h, int cmd) {
-    if (g.test && IsMain(h)) {
+    if (HideWnds() && IsMain(h)) {
         if (cmd == SW_SHOW || cmd == SW_SHOWNORMAL || cmd == SW_RESTORE || cmd == SW_SHOWDEFAULT || cmd == SW_SHOWMAXIMIZED)
             cmd = SW_SHOWNOACTIVATE;
         BOOL r = oShowWindow(h, cmd);
         oSetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
         return r;
     }
-    if (g.test && IsTopWindow(h)) {
+    if (HideWnds() && IsTopWindow(h)) {
         if (cmd == SW_SHOW || cmd == SW_SHOWNORMAL || cmd == SW_RESTORE || cmd == SW_SHOWDEFAULT || cmd == SW_SHOWMAXIMIZED)
             cmd = SW_SHOWNOACTIVATE;
         BOOL r = oShowWindow(h, cmd);
@@ -639,12 +672,12 @@ static BOOL WINAPI hSetWindowPos(HWND h, HWND after, int x, int y, int cx, int c
     if (IsMain(h)) {
         // Keep our own placement: the game sizes the window for its own (16:9-era) idea of the screen.
         Log("SetWindowPos(main) after=%p %d,%d %dx%d flags=%X (overridden)", after, x, y, cx, cy, flags);
-        if (g.test) { flags |= SWP_NOACTIVATE; after = HWND_BOTTOM; flags &= ~SWP_NOZORDER; }
+        if (HideWnds()) { flags |= SWP_NOACTIVATE; after = HWND_BOTTOM; flags &= ~SWP_NOZORDER; }
         else if (after == HWND_TOPMOST) after = HWND_TOP;
         flags |= SWP_NOMOVE | SWP_NOSIZE;
         return oSetWindowPos(h, after, x, y, cx, cy, flags);
     }
-    if (g.test && IsTopWindow(h)) {
+    if (HideWnds() && IsTopWindow(h)) {
         flags &= ~SWP_NOMOVE;
         return TestOffscreenAt(h, cx, cy, flags);
     }
@@ -656,7 +689,7 @@ static BOOL WINAPI hMoveWindow(HWND h, int x, int y, int w, int hh, BOOL repaint
         Log("MoveWindow(main) %d,%d %dx%d (ignored)", x, y, w, hh);
         return TRUE;
     }
-    if (g.test && IsTopWindow(h)) {
+    if (HideWnds() && IsTopWindow(h)) {
         TestOffscreen(h, w, hh);
         return TRUE;
     }
@@ -668,8 +701,8 @@ static LONG WINAPI hSetWindowLongW(HWND h, int idx, LONG v) {
         LONG nv = (LONG)StyleFor((DWORD)v);
         Log("SetWindowLongW(main, GWL_STYLE, %08X -> %08X)", v, nv);
         v = nv;
-    } else if (IsMain(h) && idx == GWL_EXSTYLE && g.test) {
-        v = (v & ~WS_EX_TOPMOST) | WS_EX_NOACTIVATE;
+    } else if (IsMain(h) && idx == GWL_EXSTYLE && HideWnds()) {
+        v = (v & ~WS_EX_TOPMOST) | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
     }
     return oSetWindowLongW(h, idx, v);
 }
@@ -915,6 +948,11 @@ void InstallWin32Hooks() {
     Hook("USER32.dll", "ChangeDisplaySettingsW", hChangeDisplaySettingsW, oChangeDisplaySettingsW);
     Hook("USER32.dll", "ChangeDisplaySettingsA", hChangeDisplaySettingsA, oChangeDisplaySettingsA);
     Hook("USER32.dll", "ChangeDisplaySettingsExW", hChangeDisplaySettingsExW, oChangeDisplaySettingsExW);
+    if (g.fakeDeskW > 0) {
+        Hook("USER32.dll", "GetSystemMetrics", hGetSystemMetrics, oGetSystemMetrics);
+        Hook("GDI32.dll", "GetDeviceCaps", hGetDeviceCaps, oGetDeviceCaps);
+        Log("fake desktop: %dx%d (QA)", g.fakeDeskW, g.fakeDeskH);
+    }
 
     // The splash screen is a wxWidgets window (wxmsw262u.dll), created through its own IAT. In test
     // mode it must stay off the screen too, so hook the window placement APIs of that named DLL.

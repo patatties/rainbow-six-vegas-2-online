@@ -90,6 +90,7 @@ static void Stats() {
     QueryPerformanceCounter(&now);
     if (!g_firstFrame) { g_firstFrame = now.QuadPart; g_statStart = now.QuadPart; g_lastFrame = now.QuadPart; return; }
     double ms = double(now.QuadPart - g_lastFrame) * 1000.0 / g_qpf.QuadPart;
+    if (ms > 100.0 && g.park) Log("hitch: frame %.0f ms at %.3f s", ms, double(now.QuadPart - g_firstFrame) / g_qpf.QuadPart);
     g_lastFrame = now.QuadPart;
     if (ms < g_minMs) g_minMs = ms;
     if (ms > g_maxMs) g_maxMs = ms;
@@ -505,6 +506,11 @@ unsigned D3DPresentCount() { return g_presentCalls; }
 
 static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D9* d3d, UINT adapter, D3DDEVTYPE type, HWND focus, DWORD flags,
                                  D3DPRESENT_PARAMETERS* pp, IDirect3DDevice9** out) {
+    if (g.fakeDeskW > 0 && g.park) { // QA: emulate the user's 3440x1440 fullscreen request on a smaller desktop
+        pp->BackBufferWidth = (UINT)g.fakeDeskW;
+        pp->BackBufferHeight = (UINT)g.fakeDeskH;
+        pp->Windowed = FALSE;
+    }
     LogPP("CreateDevice(game)", pp);
     FixPP(pp);
     LogPP("CreateDevice(mod)", pp);
@@ -533,12 +539,24 @@ static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D9* d3d, UINT adapter, D3
     return hr;
 }
 
+using GetAdapterDisplayMode_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DDISPLAYMODE*);
+static GetAdapterDisplayMode_t oGetAdapterDisplayMode = nullptr;
+static HRESULT STDMETHODCALLTYPE hGetAdapterDisplayMode(IDirect3D9* d3d, UINT adapter, D3DDISPLAYMODE* mode) {
+    HRESULT hr = oGetAdapterDisplayMode(d3d, adapter, mode);
+    if (SUCCEEDED(hr) && mode && g.fakeDeskW > 0) {
+        mode->Width = (UINT)g.fakeDeskW;
+        mode->Height = (UINT)g.fakeDeskH;
+    }
+    return hr;
+}
+
 static IDirect3D9* WINAPI hDirect3DCreate9(UINT sdk) {
     IDirect3D9* d3d = oDirect3DCreate9(sdk);
     Log("Direct3DCreate9(%u) -> %p", sdk, d3d);
     if (d3d) {
         void** vt = *reinterpret_cast<void***>(d3d);
         PatchVtbl(vt, 16, reinterpret_cast<void*>(hCreateDevice), reinterpret_cast<void**>(&oCreateDevice));
+        if (g.fakeDeskW > 0) PatchVtbl(vt, 8, reinterpret_cast<void*>(hGetAdapterDisplayMode), reinterpret_cast<void**>(&oGetAdapterDisplayMode));
     }
     return d3d;
 }

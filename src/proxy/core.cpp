@@ -11,6 +11,7 @@
 #include <unknwn.h>
 #include <tlhelp32.h>
 #include <map>
+#include <vector>
 
 namespace r6v2 {
 State g;
@@ -207,6 +208,80 @@ static BOOL CALLBACK EnumTop(HWND h, LPARAM lp) {
     return TRUE;
 }
 
+// Hang diagnostics: when Windows marks the game window as "not responding" (the main thread has
+// not pumped messages for 5 s), write every thread's EIP and the code addresses on its stack to
+// the log, so a hang on a machine we cannot reproduce can be diagnosed from the log alone.
+static void DumpHangStacks() {
+    struct Mod { DWORD base, end; wchar_t name[48]; };
+    std::vector<Mod> mods;
+    {
+        // Walk the PEB loader list (in-process, no psapi needed).
+        struct USTR { USHORT len, max; PWSTR buf; };
+        struct LdrEntry { LIST_ENTRY inLoad, inMem, inInit; PVOID base; PVOID entry; ULONG size; USTR full; USTR baseName; };
+        BYTE* peb = reinterpret_cast<BYTE*>(__readfsdword(0x30));
+        if (peb) {
+            BYTE* ldr = *reinterpret_cast<BYTE**>(peb + 0x0c);
+            if (ldr) {
+                LIST_ENTRY* head = reinterpret_cast<LIST_ENTRY*>(ldr + 0x14);
+                for (LIST_ENTRY* e = head->Flink; e && e != head && mods.size() < 512; e = e->Flink) {
+                    auto* le = reinterpret_cast<LdrEntry*>(reinterpret_cast<BYTE*>(e) - 0x8);
+                    if (!le->base || !le->size) continue;
+                    Mod m;
+                    m.base = (DWORD)(uintptr_t)le->base;
+                    m.end = m.base + le->size;
+                    const wchar_t* b = le->full.buf ? wcsrchr(le->full.buf, L'\\') : nullptr;
+                    wcsncpy_s(m.name, b ? b + 1 : (le->full.buf ? le->full.buf : L"?"), _TRUNCATE);
+                    mods.push_back(m);
+                }
+            }
+        }
+    }
+    auto nameOf = [&](DWORD a, wchar_t* out, size_t n) -> bool {
+        for (auto& m : mods)
+            if (a >= m.base && a < m.end) {
+                swprintf_s(out, n, L"%ls+0x%lX", m.name, a - m.base);
+                return true;
+            }
+        return false;
+    };
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, GetCurrentProcessId());
+    if (snap == INVALID_HANDLE_VALUE) return;
+    THREADENTRY32 te{sizeof te};
+    DWORD me = GetCurrentThreadId();
+    int shown = 0;
+    for (BOOL ok = Thread32First(snap, &te); ok && shown < 80; ok = Thread32Next(snap, &te)) {
+        if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == me) continue;
+        HANDLE th = OpenThread(THREAD_ALL_ACCESS, FALSE, te.th32ThreadID);
+        if (!th) continue;
+        if (SuspendThread(th) != (DWORD)-1) {
+            CONTEXT ctx{};
+            ctx.ContextFlags = CONTEXT_CONTROL | CONTEXT_INTEGER;
+            if (GetThreadContext(th, &ctx)) {
+                wchar_t nm[96] = L"?";
+                nameOf(ctx.Eip, nm, 96);
+                Log("HANG thread %lu eip=%08lX %ls esp=%08lX ebp=%08lX", te.th32ThreadID, ctx.Eip, nm, ctx.Esp, ctx.Ebp);
+                DWORD sp = ctx.Esp;
+                if (sp >= 0x10000) {
+                    DWORD buf[64];
+                    SIZE_T got = 0;
+                    if (ReadProcessMemory(GetCurrentProcess(), reinterpret_cast<void*>(sp), buf, sizeof buf, &got)) {
+                        int n = (int)(got / sizeof(DWORD));
+                        for (int i = 0; i < n; ++i) {
+                            wchar_t sn[96];
+                            if (nameOf(buf[i], sn, 96)) Log("HANG   stack[%02d] %08lX %ls", i, buf[i], sn);
+                        }
+                    }
+                }
+                ++shown;
+            }
+            ResumeThread(th);
+        }
+        CloseHandle(th);
+    }
+    CloseHandle(snap);
+    Log("HANG: stack dump done (%d threads)", shown);
+}
+
 static DWORD WINAPI Worker(LPVOID) {
     // Runs after DllMain has returned (loader lock released).
     if (!g.mainWnd) {
@@ -231,17 +306,37 @@ static DWORD WINAPI Worker(LPVOID) {
     }
     // For the rest of the run: keep our D3D hooks in front (the Steam overlay attaches later) and log a
     // heartbeat, so a lost Present hook shows up in the log.
-    unsigned last = 0;
+    unsigned last = 0, lastPresent = D3DPresentCount();
+    DWORD lastPresentTick = GetTickCount();
+    int hung = 0, hangDumped = 0;
+    bool hangTest = OptFlag(L"R6V2MOD_HANGTEST");
     for (int i = 1;; ++i) {
         D3DWatchdog();
+        unsigned n = D3DPresentCount();
+        if (n != lastPresent) { lastPresent = n; lastPresentTick = GetTickCount(); }
         if (i % 60 == 0) {
-            unsigned n = D3DPresentCount();
             LONG held, passed;
             MouseFixStats(held, passed);
             Log("heartbeat: %u Present calls seen by the mod (+%u in 30 s); mouse steps held/passed %ld/%ld", n, n - last,
                 held, passed);
             last = n;
         }
+        // The game's main thread does not pump messages while the intro/loading movies play (the window
+        // is "not responding" for Windows during that time, ~15 s, but frames keep coming). Only when the
+        // window is hung AND Present has stopped for 5 s is the game really stuck: dump the thread stacks
+        // once so the hang can be diagnosed from the log.
+        if (g.mainWnd && IsWindow(g.mainWnd) && IsHungAppWindow(g.mainWnd) &&
+            GetTickCount() - lastPresentTick > 5000) {
+            if (++hung == 4 && !hangDumped) {
+                hangDumped = 1;
+                Log("HANG: main window %p is not responding and no frames for %lu s; dumping thread stacks",
+                    g.mainWnd, (GetTickCount() - lastPresentTick) / 1000);
+                DumpHangStacks();
+            }
+        } else {
+            hung = 0;
+        }
+        if (hangTest && i == 30) { Log("HANG: self-test dump requested (R6V2MOD_HANGTEST)"); DumpHangStacks(); }
         Sleep(500);
     }
 }
@@ -284,8 +379,26 @@ void ModInit(bool injected) {
     BOOL dpi = setCtx ? setCtx(reinterpret_cast<HANDLE>(-4) /*PER_MONITOR_AWARE_V2*/) : FALSE;
     Log("DPI awareness PerMonitorV2: %s (err %lu)", dpi ? "set" : "not set", dpi ? 0 : GetLastError());
 
+    // The game's main thread does not pump messages while the intro movies and the 10 s loading movie
+    // play (the render thread keeps presenting frames). Windows therefore marks the window "not
+    // responding" after 5 s and offers to close the game ("End task", exit code 0xCFFFFFFF) if the
+    // player clicks the black loading screen. Ghosting off: the window just stays until the menu appears.
+    using Ghosting_t = void(WINAPI*)();
+    auto noGhost = reinterpret_cast<Ghosting_t>(GetProcAddress(GetModuleHandleW(L"user32.dll"), "DisableProcessWindowsGhosting"));
+    if (noGhost) { noGhost(); Log("window ghosting disabled (movie/loading screen stays responsive-looking)"); }
+    else Log("DisableProcessWindowsGhosting not available");
+
     g.cfg = LoadSettings();
     g.test = OptFlag(L"R6V2MOD_TEST");
+    g.park = !g.test && OptFlag(L"R6V2MOD_PARK"); // QA: normal gameplay, windows offscreen (no test-mode side effects)
+    {
+        std::wstring fd = Opt(L"R6V2MOD_FAKEDESK");
+        size_t x = fd.find(L'x');
+        if (x != std::wstring::npos) {
+            int dw = _wtoi(fd.c_str()), dh = _wtoi(fd.c_str() + x + 1);
+            if (dw > 0 && dh > 0) { g.fakeDeskW = dw; g.fakeDeskH = dh; }
+        }
+    }
     g.mute = OptFlag(L"R6V2MOD_MUTE") || g.test;
     g.noInputCapture = OptFlag(L"R6V2MOD_NOINPUTCAPTURE") || g.test;
     g.fakeFocus = g.test && !OptFlag(L"R6V2MOD_NOFAKEFOCUS");
@@ -301,10 +414,10 @@ void ModInit(bool injected) {
     g.shotAt = Opt(L"R6V2MOD_SHOTAT");
     g.forceSize = !OptFlag(L"R6V2MOD_NOFORCESIZE");
 
-    LogW(L"settings: %dx%d mode=%s fps_cap=%d vsync=%d hor_plus=%d hud_16x9=%d show_version=%d | test=%d mute=%d "
+    LogW(L"settings: %dx%d mode=%s fps_cap=%d vsync=%d hor_plus=%d hud_16x9=%d show_version=%d | test=%d park=%d mute=%d "
          L"no_input_capture=%d fake_focus=%d",
          g.cfg.width, g.cfg.height, ModeName(g.cfg.mode), g.cfg.fpsCap, g.cfg.vsync, g.cfg.horPlus, g.cfg.hud16x9,
-         g.cfg.showVersion, g.test, g.mute, g.noInputCapture, g.fakeFocus);
+         g.cfg.showVersion, g.test, g.park, g.mute, g.noInputCapture, g.fakeFocus);
     LogW(L"state dir: %s", MyGamesDir().c_str());
     if (g.cfg.hud16x9 != g.cfg.horPlus)
         Log("note: the game lays out HUD/menus with the same aspect value as the 3D view, so hud_16x9 follows hor_plus "

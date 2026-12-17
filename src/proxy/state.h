@@ -13,6 +13,8 @@ struct State {
     bool injected = false;       // r6v2mod.dll injected by the launcher (vs. dinput8 proxy)
     bool late = false;           // injected after the game had already created its window
     bool test = false;           // --test: windowed, muted, no capture, no focus stealing
+    bool park = false;           // QA hook (R6V2MOD_PARK): normal mode, but every window is kept offscreen/no-activate
+    int fakeDeskW = 0, fakeDeskH = 0; // QA hook (R6V2MOD_FAKEDESK=WxH): make the game believe the desktop is WxH
     bool mute = false;
     bool noInputCapture = false;
     bool fakeFocus = false;      // test hook: game believes it has focus while in the background
