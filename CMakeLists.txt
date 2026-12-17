@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
 project(rainbow-six-vegas-2-online CXX C)
 
-set(MOD_VERSION "0.1.0" CACHE STRING "Mod version (semver)")
+file(STRINGS ${CMAKE_CURRENT_SOURCE_DIR}/VERSION MOD_VERSION LIMIT_COUNT 1)
+string(STRIP "${MOD_VERSION}" MOD_VERSION)
 set(PROJECT_VERSION_MAJOR 0)
 set(PROJECT_VERSION_MINOR 1)
 set(PROJECT_VERSION_PATCH 0)
