@@ -62,7 +62,7 @@ Rainbow Six Vegas 2 Online v$Version - fresh start on the ISO vanilla (retail 1.
 - LAN fixes plus optional Steam virtual LAN (r6v2net.exe, Spacewar 480, F8 menu with host/lobby browser/invite).
 - Auto-update from GitHub Releases with SHA-256 check; offline starts the current version.
 - Repack stub: repack-stub.exe and modpart.r6v2 are for the local repack self-update (the repack itself is never published).
-- v0.1.6: no more Windows "not responding" prompt during the intro/loading movies (window ghosting disabled; the game finishes loading and shows the menu); VFS read-ahead for the 1 KB .usdx streaming reads; hang stack dump in r6v2mod.log.
+- v0.1.6: no more Windows 'not responding' prompt during the intro/loading movies (window ghosting disabled; the game finishes loading and shows the menu); VFS read-ahead for the 1 KB .usdx streaming reads; hang stack dump in r6v2mod.log.
 "@
     $files = $assets + "checksums.txt"
     $paths = $files | ForEach-Object { Join-Path $out $_ }
