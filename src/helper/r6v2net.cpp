@@ -1,9 +1,9 @@
 // r6v2net.exe: Steam virtual LAN helper for the R6 Vegas 2 mod (fase 6, milestone B). Own code, MIT licence.
 //
-// The game runs as Steam app 15120 (its own Steam wrapper). This helper runs next to it as Steam app 480
+// The game is a standalone retail build and does not run on Steam. This helper runs next to it as Steam app 480
 // (Spacewar, Valve's shared test app) and does all Steam work: lobbies (create, browse, join, invite),
 // rich presence, and the game's LAN traffic between lobby members over ISteamNetworkingMessages.
-// The launcher starts it with SteamAppId=480 in its own environment (never the game's 15120 one) and
+// The launcher starts it with SteamAppId=480 in its own environment and
 // a working folder under Documents\My Games\<title>\cache\steamnet\ (steam_appid.txt = 480).
 //
 // The injected DLL connects to \\.\pipe\r6v2net-<game pid> (message mode, see src/common/vnet.h):

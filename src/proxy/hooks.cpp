@@ -746,9 +746,11 @@ static void PatchEverywhere(const char* dll, const char* fn, void* hook) {
     }
     CloseHandle(snap);
 }
+static HMODULE g_extraHookMod = nullptr; // when set, Hook() patches this module instead of the main exe
 template <typename T>
 static void Hook(const char* dll, const char* fn, T hook, T& orig) {
-    void* prev = PatchIat(GetModuleHandleW(nullptr), dll, fn, reinterpret_cast<void*>(hook));
+    HMODULE target = g_extraHookMod ? g_extraHookMod : GetModuleHandleW(nullptr);
+    void* prev = PatchIat(target, dll, fn, reinterpret_cast<void*>(hook));
     if (prev) orig = reinterpret_cast<T>(prev);
     else if (!orig) orig = reinterpret_cast<T>(GetProcAddress(GetModuleHandleA(dll), fn));
     // PatchEverywhere(dll, fn, reinterpret_cast<void*>(hook));
@@ -797,6 +799,42 @@ void InstallWin32Hooks() {
     Hook("KERNEL32.dll", "MapViewOfFile", hMapViewOfFile, oMapViewOfFile);
     Hook("KERNEL32.dll", "MapViewOfFileEx", hMapViewOfFileEx, oMapViewOfFileEx);
     Hook("KERNEL32.dll", "UnmapViewOfFile", hUnmapViewOfFile, oUnmapViewOfFile);
+
+    // The game loads Splash.bmp and other menu images through wxWidgets (wxmsw262u.dll), which has
+    // its own IAT and opens files through the VC80 CRT (MSVCR80.dll: _wopen/_read/_wstat64). Only
+    // hooking the main exe made it look for the virtual file on disk and fail with
+    // "Can't load image from file '..\\KellerGame\\Splash\\Splash.bmp': file does not exist".
+    // Explicitly hook those two named DLLs' file APIs (AGENTS.md 7.1: only named DLLs, never every module).
+    for (const wchar_t* extraName : {L"wxmsw262u.dll", L"wxmsw262ud.dll", L"MSVCR80.dll", L"msvcr80.dll", L"msvcr80d.dll"}) {
+        HMODULE wx = GetModuleHandleW(extraName);
+        if (!wx) continue;
+        g_extraHookMod = wx;
+        Hook("KERNEL32.dll", "CreateFileW", hCreateFileW, oCreateFileW);
+        Hook("KERNEL32.dll", "CreateFileA", hCreateFileA, oCreateFileA);
+        Hook("KERNEL32.dll", "GetFileAttributesW", hGetFileAttributesW, oGetFileAttributesW);
+        Hook("KERNEL32.dll", "GetFileAttributesA", hGetFileAttributesA, oGetFileAttributesA);
+        Hook("KERNEL32.dll", "GetFileAttributesExW", hGetFileAttributesExW, oGetFileAttributesExW);
+        Hook("KERNEL32.dll", "GetFileAttributesExA", hGetFileAttributesExA, oGetFileAttributesExA);
+        Hook("KERNEL32.dll", "FindFirstFileW", hFindFirstFileW, oFindFirstFileW);
+        Hook("KERNEL32.dll", "FindFirstFileA", hFindFirstFileA, oFindFirstFileA);
+        Hook("KERNEL32.dll", "FindNextFileW", hFindNextFileW, oFindNextFileW);
+        Hook("KERNEL32.dll", "FindNextFileA", hFindNextFileA, oFindNextFileA);
+        Hook("KERNEL32.dll", "FindClose", hFindClose, oFindClose);
+        Hook("KERNEL32.dll", "ReadFile", hReadFile, oReadFile);
+        Hook("KERNEL32.dll", "SetFilePointer", hSetFilePointer, oSetFilePointer);
+        Hook("KERNEL32.dll", "SetFilePointerEx", hSetFilePointerEx, oSetFilePointerEx);
+        Hook("KERNEL32.dll", "GetFileSize", hGetFileSize, oGetFileSize);
+        Hook("KERNEL32.dll", "GetFileSizeEx", hGetFileSizeEx, oGetFileSizeEx);
+        Hook("KERNEL32.dll", "GetFileInformationByHandle", hGetFileInformationByHandle, oGetFileInformationByHandle);
+        Hook("KERNEL32.dll", "CloseHandle", hCloseHandle, oCloseHandle);
+        Hook("KERNEL32.dll", "CreateFileMappingW", hCreateFileMappingW, oCreateFileMappingW);
+        Hook("KERNEL32.dll", "CreateFileMappingA", hCreateFileMappingA, oCreateFileMappingA);
+        Hook("KERNEL32.dll", "MapViewOfFile", hMapViewOfFile, oMapViewOfFile);
+        Hook("KERNEL32.dll", "MapViewOfFileEx", hMapViewOfFileEx, oMapViewOfFileEx);
+        Hook("KERNEL32.dll", "UnmapViewOfFile", hUnmapViewOfFile, oUnmapViewOfFile);
+        g_extraHookMod = nullptr;
+        LogW(L"IAT: %ls hooked for virtual files", extraName);
+    }
 
     Hook("USER32.dll", "CreateWindowExW", hCreateWindowExW, oCreateWindowExW);
     Hook("USER32.dll", "CreateWindowExA", hCreateWindowExA, oCreateWindowExA);
