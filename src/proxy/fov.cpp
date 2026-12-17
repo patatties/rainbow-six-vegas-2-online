@@ -3,7 +3,7 @@
 // Found by analysing the running game (Steam build, exe SHA-256 E8AB9430...3284383; see
 // work\notes\fase-1.md): the engine never uses the real window shape. Everything that needs an
 // aspect ratio (the scene projection, the UI layout) asks one getter, which returns
-//     kAspectTable[setting]      setting 0/1/2 = 4:3 / 16:9 / 16:10   (table in .data at 0x12172AB8)
+//     kAspectTable[setting]      setting 0/1/2 = 4:3 / 16:9 / 16:10   (table in .data at RVA 0x184BA70)
 // and the profile default is 4:3. The projection keeps the vertical FOV and derives the horizontal
 // one from that ratio (M00 = 1 / (tan(halfFovY) * aspect)), so with a ratio that does not match the
 // screen the picture is stretched, and the UI (laid out with the same ratio) is stretched too.
