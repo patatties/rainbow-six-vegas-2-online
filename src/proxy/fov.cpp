@@ -1,6 +1,6 @@
 // Hor+ field of view and aspect-correct HUD/menus for any screen shape.
 //
-// Found by analysing the running game (Steam build, exe SHA-256 E8AB9430...3284383; see
+// Found by analysing the game (ISO retail 1.00, exe SHA-256 94F62D74...14B86CB4): the engine never
 // work\notes\fase-1.md): the engine never uses the real window shape. Everything that needs an
 // aspect ratio (the scene projection, the UI layout) asks one getter, which returns
 //     kAspectTable[setting]      setting 0/1/2 = 4:3 / 16:9 / 16:10   (table in .data at RVA 0x184BA70)
