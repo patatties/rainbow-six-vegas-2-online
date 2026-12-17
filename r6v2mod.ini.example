@@ -1,0 +1,24 @@
+; Copy to Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\config\r6v2mod.ini
+; (the launcher creates it on first normal start)
+[paths]
+; Vanilla game folder (the one containing Binaries\R6Vegas2_Game.exe)
+; vanilla=C:\path\to\R6Vegas2
+
+[display]
+width=1920
+height=1080
+mode=borderless
+fps_cap=120
+vsync=0
+hor_plus=1
+hud_16x9=1
+show_version=1
+
+[input]
+mouse_fix=1
+
+[update]
+postpone=0
+
+[steamnet]
+enabled=1

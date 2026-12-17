@@ -1,0 +1,70 @@
+# Builds the release assets for a mod version (release-sub-agent tool).
+# Usage: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 0.1.0] [-CreateRelease]
+param(
+    [string]$Version = "",
+    [switch]$CreateRelease
+)
+$ErrorActionPreference = "Stop"
+$mod = Split-Path -Parent $PSScriptRoot
+$game = Split-Path -Parent $mod
+if (-not $Version) { $Version = (Get-Content "$mod\VERSION" -Raw).Trim() }
+$build = Join-Path $game "work\build"
+$repackBuild = Join-Path $game "work\repack-build"
+$steamApi = "C:\DEV\GamesDev\_tools\steamworks-sdk\redistributable_bin\steam_api.dll"
+$out = Join-Path $game "work\release\v$Version"
+if (Test-Path $out) { Remove-Item $out -Recurse -Force }
+New-Item -ItemType Directory -Path $out | Out-Null
+$stage = Join-Path $out "stage"
+New-Item -ItemType Directory -Path $stage | Out-Null
+
+foreach ($f in "R6V2Launcher.exe", "r6v2mod.dll", "r6v2net.exe") {
+    Copy-Item (Join-Path $build $f) $stage
+}
+Copy-Item $steamApi $stage
+foreach ($f in "README.md", "LICENSE", "THIRD-PARTY-NOTICES.md", "r6v2mod.ini.example", "twofly.json") {
+    Copy-Item (Join-Path $mod $f) $stage
+}
+$zipName = "rainbow-six-vegas-2-online-v$Version.zip"
+$zipPath = Join-Path $out $zipName
+Push-Location $stage
+& "$env:SystemRoot\System32\tar.exe" -a -cf $zipPath *
+Pop-Location
+Remove-Item $stage -Recurse -Force
+
+$pack = Join-Path $repackBuild "r6v2pack.exe"
+$modpart = Join-Path $out "modpart.r6v2"
+& $pack modpart `
+    --mod "R6V2Launcher.exe=$build\R6V2Launcher.exe" `
+    --mod "r6v2mod.dll=$build\r6v2mod.dll" `
+    --mod "r6v2net.exe=$build\r6v2net.exe" `
+    --mod "steam_api.dll=$steamApi" `
+    --mod-version $Version --out $modpart
+if ($LASTEXITCODE -ne 0) { throw "modpart failed" }
+Copy-Item (Join-Path $repackBuild "r6v2stub.exe") (Join-Path $out "repack-stub.exe")
+Copy-Item (Join-Path $mod "twofly.json") (Join-Path $out "twofly.json")
+
+$assets = @("$zipName", "modpart.r6v2", "repack-stub.exe", "twofly.json")
+$lines = foreach ($a in $assets) {
+    $h = (Get-FileHash (Join-Path $out $a) -Algorithm SHA256).Hash.ToLower()
+    "$h  $a"
+}
+Set-Content -Path (Join-Path $out "checksums.txt") -Value $lines -Encoding ascii
+Get-Content (Join-Path $out "checksums.txt")
+
+if ($CreateRelease) {
+    $notes = @"
+Rainbow Six Vegas 2 Online v$Version - fresh start on the ISO vanilla (retail 1.00).
+
+- Works without Steam or an installer: R6V2Launcher.exe starts the game from the vanilla folder and injects r6v2mod.dll in memory.
+- Modern display: 1080p/1440p/4K/ultrawide back buffer, windowed/borderless/fullscreen, fps cap (default 120), PerMonitorV2 DPI, Hor+ FOV and aspect-correct HUD/menus, mouse small-step fix.
+- Stateless: all config, logs and saves go to Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\; nothing is written into the vanilla folder.
+- Small mod version text in the main menu.
+- LAN fixes plus optional Steam virtual LAN (r6v2net.exe, Spacewar 480, F8 menu with host/lobby browser/invite).
+- Auto-update from GitHub Releases with SHA-256 check; offline starts the current version.
+- Repack stub: repack-stub.exe and modpart.r6v2 are for the local repack self-update (the repack itself is never published).
+"@
+    $files = $assets + "checksums.txt"
+    $paths = $files | ForEach-Object { Join-Path $out $_ }
+    gh release create "v$Version" @paths -R patatties/rainbow-six-vegas-2-online -t "v$Version" -n $notes
+    if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+}

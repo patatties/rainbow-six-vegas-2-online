@@ -1,0 +1,41 @@
+{
+  "id": "rainbow-six-vegas-2",
+  "title": "Tom Clancy's Rainbow Six Vegas 2",
+  "type": "mod",
+  "version": "0.1.0",
+  "requires_vanilla": {
+    "files": ["Binaries/R6Vegas2_Game.exe"],
+    "sha256": { "Binaries/R6Vegas2_Game.exe": "94F62D74EC9EC4F6CD69C1EB30645B7AD144E8703DEECC4144CFA94714B86CB4" },
+    "source": "iso",
+    "note": "Vanilla game extracted read-only from the supplied rld-r6v2.iso (retail 1.00, ISO extracted to C:\\DEV\\vanilla\\Rainbow six vegas 2\\R6Vegas2\\ without running the installer). No Steam, no registry, no installer needed. The launcher needs the vanilla folder: pass --vanilla <folder>, set R6V2_VANILLA, or set [paths] vanilla=<folder> in config\\r6v2mod.ini."
+  },
+  "package": "rainbow-six-vegas-2-online-v{version}.zip",
+  "files": ["R6V2Launcher.exe", "r6v2mod.dll", "r6v2net.exe", "steam_api.dll"],
+  "install_dir": "%DOCUMENTS%\\My Games\\Tom Clancy's Rainbow Six Vegas 2\\cache\\twofly-mod",
+  "install_note": "Any folder works; the launcher updates the files in its own folder. Do not use cache\\mod: that folder belongs to the repack (its stub unpacks and updates the mod there).",
+  "entry": "R6V2Launcher.exe",
+  "args": {
+    "test": "--test --windowed --mute --no-input-capture",
+    "vanilla": "--vanilla <folder>",
+    "no_update": "--no-update",
+    "postpone_updates": "--postpone-updates on|off",
+    "no_steam_net": "--no-steam-net",
+    "connect_lobby": "+connect_lobby {lobby_id}"
+  },
+  "update": {
+    "provider": "github-releases",
+    "repo": "patatties/rainbow-six-vegas-2-online",
+    "self_update": true,
+    "asset": "rainbow-six-vegas-2-online-v{version}.zip",
+    "checksums": "checksums.txt"
+  },
+  "save_dir": "%DOCUMENTS%\\My Games\\Tom Clancy's Rainbow Six Vegas 2",
+  "multiplayer": {
+    "lan": true,
+    "steam": false,
+    "steam_app_id": 480,
+    "join_args": "+connect_lobby {lobby_id}",
+    "lobby_filter": { "game": "rainbow-six-vegas-2", "proto": 1 },
+    "note": "LAN = the game's own LAN mode, fixed to work on all adapters. Steam: r6v2net.exe (next to the launcher, with Valve's steam_api.dll) runs as Steam app 480 next to the game and turns a Steam lobby into a virtual LAN (F8 menu in the game: host, lobby browser, invite). steam stays false until a two-player test over the internet has passed."
+  }
+}

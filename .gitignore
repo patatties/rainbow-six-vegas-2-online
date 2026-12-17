@@ -1,0 +1,10 @@
+build/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj
+*.old
+*.bin
+steam_api.dll

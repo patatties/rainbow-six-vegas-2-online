@@ -1,0 +1,44 @@
+#include <winver.h>
+
+#if MOD_FILE_KIND == 1
+#define MOD_FILE_DESC "R6 Vegas 2 mod (dinput8 proxy)"
+#define MOD_FILE_NAME "dinput8.dll"
+#elif MOD_FILE_KIND == 3
+#define MOD_FILE_DESC "R6 Vegas 2 mod (injected)"
+#define MOD_FILE_NAME "r6v2mod.dll"
+#elif MOD_FILE_KIND == 4
+#define MOD_FILE_DESC "R6 Vegas 2 mod Steam LAN helper"
+#define MOD_FILE_NAME "r6v2net.exe"
+#else
+#define MOD_FILE_DESC "R6 Vegas 2 mod launcher"
+#define MOD_FILE_NAME "R6V2Launcher.exe"
+#endif
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ PRODUCTVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "patatties"
+            VALUE "FileDescription", MOD_FILE_DESC
+            VALUE "FileVersion", "@MOD_VERSION@"
+            VALUE "InternalName", MOD_FILE_NAME
+            VALUE "OriginalFilename", MOD_FILE_NAME
+            VALUE "ProductName", "rainbow-six-vegas-2-online"
+            VALUE "ProductVersion", "@MOD_VERSION@"
+            VALUE "LegalCopyright", "MIT licence"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

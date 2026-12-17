@@ -1,0 +1,64 @@
+# Rainbow Six Vegas 2 Online
+
+Modernisation of *Tom Clancy's Rainbow Six Vegas 2* (2008) as a mod on top of the vanilla game, for the launcher **TwoFly**.
+
+Goals: modern resolutions and ultrawide (Hor+ FOV and aspect-correct HUD/menus), high framerates with a frame cap and mouse-step fix, DPI awareness, all settings and saves in `Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\`, LAN plus internet multiplayer via Steam (lobby browser, F8 menu), and automatic updates via GitHub Releases.
+
+**This repo contains no game files.** You need your own legally obtained copy of the game. No original Ubisoft files are shipped and no copy protection is bypassed.
+
+Status: **v0.1.0** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
+
+## How it works
+
+- `R6V2Launcher.exe` finds the vanilla folder (see below), starts `Binaries\R6Vegas2_Game.exe` suspended, injects `r6v2mod.dll` in memory and resumes it. The game's writable ini's, logs and profiles are redirected to `Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\{config,logs,saves}`.
+- `r6v2mod.dll` sets PerMonitorV2 DPI awareness, hooks D3D9 for the chosen resolution/window mode/fps cap and the small `mod vX.Y.Z` text in the main menu, fixes the 1-count mouse bug at high fps, adds Hor+ FOV/aspect, routes all file writes to My Games and provides the Steam virtual LAN (via `r6v2net.exe`, Spacewar app 480).
+- `R6V2Launcher.exe` checks GitHub Releases at start, verifies SHA-256 against `checksums.txt` and updates its own folder in place. Offline or a bad checksum: the current version just starts.
+- `dinput8.dll` is an optional proxy build for manual installs next to the game exe (not needed normally).
+
+## Vanilla folder
+
+The launcher looks for a folder that contains `Binaries\R6Vegas2_Game.exe`, in this order:
+
+1. `--vanilla <folder>` (or `--game-dir <folder>`)
+2. environment variable `R6V2_VANILLA`
+3. `[paths] vanilla=<folder>` in `Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\config\r6v2mod.ini`
+4. `vanilla`, `..\vanilla`, `..\..\vanilla`, `..\..\..\vanilla` next to the launcher
+
+Pinned game exe SHA-256: `94F62D74EC9EC4F6CD69C1EB30645B7AD144E8703DEECC4144CFA94714B86CB4`.
+On any other build the game starts without the mod (logged; no crash).
+
+## Options
+
+```
+R6V2Launcher.exe [--vanilla <folder>]
+                 [--res WxH] [--mode windowed|borderless|fullscreen]
+                 [--windowed] [--borderless] [--fullscreen]
+                 [--fps N] [--vsync on|off] [--hor-plus on|off] [--hud-16x9 on|off]
+                 [--show-version on|off] [--mouse-fix on|off]
+                 [--test] [--mute] [--no-input-capture]
+                 [--no-inject] [--dll <r6v2mod.dll>] [--timeout <s>] [--no-wait]
+                 [--prepare-only] [--diag] [--no-update] [--postpone-updates on|off]
+                 [--no-steam-net] [--steam-net on|off] [+connect_lobby <id>]
+                 [-- extra game args]
+```
+
+Normal runs remember `--res`, `--mode`, `--fps`, `--vsync`, `--hor-plus`, `--hud-16x9`, `--show-version`, `--mouse-fix` in `config\r6v2mod.ini`. `--test` forces windowed, muted and no input capture, never shows dialogs and never changes saved settings (AGENTS.md section 8).
+
+Defaults: 1920x1080 borderless, fps cap 120, vsync off, Hor+ on, version text on, mouse fix on.
+
+## Build
+
+Needs Visual Studio 2022 Build Tools (x86) with CMake/Ninja: `build.cmd Release` → output in `..\work\build\` (`R6V2Launcher.exe`, `r6v2mod.dll`, `r6v2net.exe`, `dinput8.dll`).
+`steam_api.dll` (Valve, not MIT) comes from the Steamworks SDK and is shipped in the release zip only.
+
+## State and logs
+
+`Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\`:
+- `config\` — `r6v2mod.ini`, seeded `PCKeller*.ini` / `Keller*.ini`
+- `saves\` — profiles (one-time copy from `Documents\My Games\Ubisoft\R6Vegas2\`, originals untouched)
+- `logs\` — `launcher.log`, `r6v2mod.log`, `Launch.log`
+- `cache\` — update downloads, Steam helper folder, repack mod cache
+
+## Licence
+
+MIT, see [LICENSE](LICENSE). The release zip also contains Valve's `steam_api.dll` (not MIT, see [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)); it is not in this repo. Rainbow Six and Ubisoft are trademarks of Ubisoft Entertainment; this project is not affiliated with Ubisoft.
