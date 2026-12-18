@@ -2,7 +2,7 @@
   "id": "rainbow-six-vegas-2",
   "title": "Tom Clancy's Rainbow Six Vegas 2",
   "type": "mod",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "requires_vanilla": {
     "files": ["Binaries/R6Vegas2_Game.exe"],
     "sha256": { "Binaries/R6Vegas2_Game.exe": "94F62D74EC9EC4F6CD69C1EB30645B7AD144E8703DEECC4144CFA94714B86CB4" },

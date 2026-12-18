@@ -5,12 +5,20 @@
 //    which returns kAspectTable[setting] (setting 0/1/2 = 4:3 / 16:9 / 16:10, table at RVA 0x184BA70).
 //    The profile default is 4:3. FovUpdate() puts the real back buffer ratio in all three entries, so
 //    the UI is laid out for the real screen and the horizontal FOV grows with the screen (Hor+).
-//  - The perspective projection is built in one function (RVA 0x1E6580) called from two sites
-//    (RVA 0x1F5A65 and 0x2119C3). Its first argument is the half FOV in radians. ProjHook() calls the
-//    original and then scales M00/M11 so the vertical FOV matches the FOV chosen in the video menu
-//    (stored as horizontal degrees at 16:9; the vertical FOV is derived from that and kept on wider
-//    screens, so 21:9 is Hor+ with the same vertical FOV). The convention (vertical or horizontal
-//    half-FOV) is detected from the matrix itself, so the hook does not depend on a guess.
+//  - The real gameplay perspective matrix is built by the engine's projection builder at RVA 0x311860
+//    (__thiscall, output FMatrix in ECX, four float arguments on the stack, ret 0x10):
+//      arg1 = vertical half-FOV in radians (FOV degrees * pi / 360)
+//      arg2 = aspect ratio (from the aspect getter above)
+//      arg3 = 1.0
+//      arg4 = depth-scale input (near/far)
+//    Its M11 = 1/tan(arg1), M00 = arg3 / (arg2 * tan(arg1)), M22 = 0.999, M23 = 1.
+//    The gameplay scene view (RVA 0x8B1B60) calls it twice (call sites RVA 0x8B1E7A and 0x8B1EB8), with
+//    the vertical FOV coming from the camera object's virtual FOV getter (vtable slot +0x67C), stored in
+//    the view struct at +0x84 (vertical degrees, vanilla gameplay camera = 45.0). The older 0x1E6580
+//    helper hooked in v0.1.7-v0.2.0 is NOT used by the gameplay renderer (it never ran in a level).
+//    FovRealProjThunk() replaces the arg1 of both calls: it converts the user's setting (horizontal
+//    degrees at 16:9) to the matching vertical half-FOV and scales any engine zoom relative to the
+//    vanilla 45 degree vertical gameplay FOV, so aiming/scope zoom keeps working and 21:9 stays Hor+.
 #include "state.h"
 #include "log.h"
 #include <cmath>
@@ -66,6 +74,8 @@ void FovUpdate(int w, int h) {
 // ------------------------------------------------------------ FOV setting ----
 static const float kPi = 3.14159265358979323846f;
 static const float kRefAspect = 16.0f / 9.0f;
+// Vanilla gameplay camera vertical FOV in degrees (the camera's FOV getter returns 45.0 in a level).
+static const float kVanillaVerticalDeg = 45.0f;
 
 static volatile int g_projLogCount = 0;
 int FovCurrent() { return g.cfg.fov; }
@@ -76,6 +86,10 @@ float FovVerticalDegrees() {
     float h = g.cfg.fov * kPi / 180.0f;
     float v = 2.0f * std::atan(std::tan(h * 0.5f) / kRefAspect);
     return v * 180.0f / kPi;
+}
+static float FovVerticalHalfRad() {
+    float h = g.cfg.fov * kPi / 180.0f;
+    return std::atan(std::tan(h * 0.5f) / kRefAspect);
 }
 
 void FovSet(int deg, bool save) {
@@ -89,103 +103,90 @@ void FovSet(int deg, bool save) {
         doSave ? " saved" : "");
 }
 
-
 // ------------------------------------------------------------ projection hook ----
-// The engine's perspective-matrix builder (RVA 0x1E6580) takes the output matrix in ECX and five
-// floats on the stack (half-FOV, engine constants, aspect, far plane), and returns the matrix.
-// The two call sites in the renderer are patched to call ProjHook, a naked thunk that forwards the
-// caller's ECX explicitly to ProjHookImpl.
-using ProjFn = void*(__thiscall*)(void* self, float, float, float, float, float);
-static const uintptr_t kProjFnRva = 0x1E6580;
-static const uintptr_t kProjCallSites[] = {0x1F5A65, 0x2119C3};
-static ProjFn g_projOrig = nullptr;
-static bool g_projHooked = false;
-static int g_convention = 0; // 0 unknown, 1 vertical half-FOV, 2 horizontal half-FOV
+// Real gameplay perspective builder: RVA 0x311860.
+//   void* __thiscall builder(FMatrix* out /*ECX*/, float verticalHalfFovRad, float aspect,
+//                            float one, float depthScale)   (ret 0x10)
+using RealProjFn = void*(__thiscall*)(void* out, float halfFovRad, float aspect, float one, float depthScale);
+static const uintptr_t kRealProjFnRva = 0x311860;
+static const uintptr_t kRealProjCallSites[] = {0x8B1E7A}; // main gameplay scene view (RVA 0x8B1B60)
+static RealProjFn g_realProjOrig = nullptr;
+static bool g_realProjHooked = false;
+static volatile int g_zoomLogCount = 0;
+static volatile LONG g_lastRawLog = 0; // raw engine vertical FOV (degrees * 100) last logged
 
-extern "C" void* __stdcall ProjHookImpl(float fovHalf, float a2, float a3, float a4, float a5, void* mat) {
-    void* m = g_projOrig(mat, fovHalf, a2, a3, a4, a5);
-    if (!m || fovHalf <= 0.01f || fovHalf > 1.55f) return m;
-    float* f = static_cast<float*>(m);
-    float m00 = f[0], m11 = f[5];
-    float inv = 1.0f / std::tan(fovHalf);
-    if (g_convention == 0) {
-        g_convention = (std::fabs(m11 - inv) <= std::fabs(m00 - inv)) ? 1 : 2;
-        Log("fov: projection convention: %s half-FOV (M00=%.5f M11=%.5f, 1/tan=%.5f, aspect=%.4f)",
-            g_convention == 1 ? "vertical" : "horizontal", m00, m11, inv, m11 / m00);
-    }
-    float aspect = (m00 != 0.0f) ? m11 / m00 : kRefAspect;
-    if (aspect <= 0.1f || aspect > 10.0f) aspect = kRefAspect;
-    float vHalf = (g_convention == 1) ? fovHalf : std::atan(std::tan(fovHalf) / aspect);
-    float hSet = g.cfg.fov * kPi / 180.0f;
-    float vHalfDesired = std::atan(std::tan(hSet * 0.5f) / kRefAspect);
-    float scale = std::tan(vHalf) / std::tan(vHalfDesired);
-    if (scale < 0.2f || scale > 5.0f) scale = 1.0f;
-    if (std::fabs(scale - 1.0f) > 1e-4f) {
-        f[0] = m00 * scale;
-        f[5] = m11 * scale;
-    }
-    if (g_projLogCount < 12) {
-        ++g_projLogCount;
-        float vDeg = vHalf * 2.0f * 180.0f / kPi;
-        float hDeg = 2.0f * std::atan(std::tan(vHalf) * aspect) * 180.0f / kPi;
-        Log("fov: proj %s: engine half=%.4f rad (v %.2f deg, h %.2f deg, aspect %.4f) -> setting %d deg h@16:9 (v %.2f deg), scale %.4f, M00 %.5f->%.5f M11 %.5f->%.5f",
-            g_convention == 1 ? "vertical" : "horizontal", fovHalf, vDeg, hDeg, aspect, g.cfg.fov,
-            FovVerticalDegrees(), scale, m00, f[0], m11, f[5]);
+extern "C" void* __cdecl FovRealProjC(float a1, float a2, float a3, float a4, void* mat) {
+    // a1 = engine vertical half-FOV (radians); normally 45*pi/360 for the vanilla camera.
+    // Keep any engine zoom (aim/scope) relative to the vanilla vertical FOV, but rebase it on
+    // the user's chosen vertical FOV.
+    float baseHalf = kVanillaVerticalDeg * kPi / 360.0f;
+    float wantHalf = FovVerticalHalfRad();
+    float used = wantHalf;
+    if (a1 > 0.01f && a1 < 1.55f) used = wantHalf * (a1 / baseHalf);
+    if (used < 0.05f) used = 0.05f;
+    if (used > 1.50f) used = 1.50f;
+    void* m = g_realProjOrig ? g_realProjOrig(mat, used, a2, a3, a4) : nullptr;
+    float rawDeg = a1 * 360.0f / kPi;
+    LONG rawKey = (LONG)(rawDeg * 100.0f + 0.5f);
+    if (rawKey != g_lastRawLog && g_zoomLogCount < 40) {
+        g_lastRawLog = rawKey;
+        ++g_zoomLogCount;
+        float usedDeg = used * 360.0f / kPi;
+        Log("fov: real proj: engine v %.2f deg (zoom x%.3f), setting %d h@16:9 -> v %.2f deg, aspect %.4f, used v %.2f deg",
+            rawDeg, baseHalf > 0 ? a1 / baseHalf : 1.0f, g.cfg.fov, FovVerticalDegrees(), a2, usedDeg);
     }
     return m;
 }
-
-extern "C" __declspec(naked) void* __stdcall ProjHook() {
-    // entry: [esp]=ret, [esp+4]=fovHalf, +8..+20=a2..a5, ECX=output matrix
+__declspec(naked) void* FovRealProjThunk() {
+    // entry: [esp]=ret, [esp+4]=a1, +8=a2, +0xc=a3, +0x10=a4, ECX=out matrix
     __asm push ecx
-    __asm push dword ptr[esp + 0x18]
-    __asm push dword ptr[esp + 0x18]
-    __asm push dword ptr[esp + 0x18]
-    __asm push dword ptr[esp + 0x18]
-    __asm push dword ptr[esp + 0x18]
-    __asm call ProjHookImpl
-    __asm ret 0x14
+    __asm push dword ptr [esp + 0x14]
+    __asm push dword ptr [esp + 0x14]
+    __asm push dword ptr [esp + 0x14]
+    __asm push dword ptr [esp + 0x14]
+    __asm call FovRealProjC
+    __asm add esp, 0x14
+    __asm ret 0x10
 }
 
-// QA/test helper (devtool "projtest"): call the engine's own perspective-matrix builder through the
-// mod's projection hook with representative arguments, so the effect of the FOV setting on the
-// projection matrix is visible in the log even when the QA menu can't reach a 3D level.
+// QA/test helper (devtool "projtest"): call the real gameplay projection builder through the mod's
+// FOV settings with fixed arguments (aspect 16:9, half FOV derived from the setting) and log the
+// resulting matrix scale.
 void FovSelfTest() {
-    if (!g_projHooked || !g_projOrig) { Log("fov: selftest: projection hook not installed"); return; }
-    uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    float gnear = *reinterpret_cast<float*>(base + 0xF842F0); // near-plane constant used at both call sites
+    if (!g_realProjHooked || !g_realProjOrig) { Log("fov: selftest: real projection hook not installed"); return; }
     float aspect = 16.0f / 9.0f;
     float mat[40] = {0};
-    void* m = ProjHookImpl(0.9f, gnear, gnear, aspect, 10000.0f, mat);
+    float half = FovVerticalHalfRad();
+    void* m = g_realProjOrig(mat, half, aspect, 1.0f, 8000.0f);
     if (m) {
         float* f = static_cast<float*>(m);
-        Log("fov: selftest: engine projection builder via hook: half=0.9 rad aspect=%.4f setting=%d -> M00=%.5f M11=%.5f (M11/M00=%.4f)",
-            aspect, g.cfg.fov, f[0], f[5], f[5] / f[0]);
+        Log("fov: selftest: real builder: vertical half %.4f rad, aspect %.4f, setting %d -> M00=%.5f M11=%.5f (M11/M00=%.4f)",
+            half, aspect, g.cfg.fov, f[0], f[5], f[5] / f[0]);
     } else {
-        Log("fov: selftest: projection builder returned null");
+        Log("fov: selftest: real builder returned null");
     }
 }
 
 void InstallFovHooks() {
     if (FovDisabled()) { Log("fov: disabled by R6V2MOD_NOFOV"); return; }
-    if (g_projHooked) return;
+    if (g_realProjHooked) return;
     uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    g_projOrig = reinterpret_cast<ProjFn>(base + kProjFnRva);
+    g_realProjOrig = reinterpret_cast<RealProjFn>(base + kRealProjFnRva);
     int patched = 0;
-    for (uintptr_t rva : kProjCallSites) {
+    for (uintptr_t rva : kRealProjCallSites) {
         unsigned char* p = reinterpret_cast<unsigned char*>(base + rva);
         __try {
             if (p[0] != 0xE8) { Log("fov: call site %p is not a call (byte %02X)", p, p[0]); continue; }
             int32_t rel = *reinterpret_cast<int32_t*>(p + 1);
             uintptr_t target = reinterpret_cast<uintptr_t>(p) + 5 + rel;
-            if (target != base + kProjFnRva) {
+            if (target != base + kRealProjFnRva) {
                 Log("fov: call site %p targets %p, expected %p", p, reinterpret_cast<void*>(target),
-                    reinterpret_cast<void*>(base + kProjFnRva));
+                    reinterpret_cast<void*>(base + kRealProjFnRva));
                 continue;
             }
             DWORD old;
             if (!VirtualProtect(p + 1, 4, PAGE_EXECUTE_READWRITE, &old)) continue;
-            int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&ProjHook) - (reinterpret_cast<uintptr_t>(p) + 5));
+            int32_t newRel = static_cast<int32_t>(reinterpret_cast<uintptr_t>(&FovRealProjThunk) - (reinterpret_cast<uintptr_t>(p) + 5));
             *reinterpret_cast<int32_t*>(p + 1) = newRel;
             VirtualProtect(p + 1, 4, old, &old);
             ++patched;
@@ -193,9 +194,9 @@ void InstallFovHooks() {
             Log("fov: exception patching call site %p", p);
         }
     }
-    g_projHooked = patched > 0;
-    Log("fov: projection hook installed at %d call site(s) (fn %p), setting %d deg h@16:9 (v %.1f deg)",
-        patched, reinterpret_cast<void*>(g_projOrig), g.cfg.fov, FovVerticalDegrees());
+    g_realProjHooked = patched > 0;
+    Log("fov: real gameplay projection hook installed at %d call site(s) (builder %p, view setup 0x8B1B60), setting %d deg h@16:9 (v %.1f deg)",
+        patched, reinterpret_cast<void*>(g_realProjOrig), g.cfg.fov, FovVerticalDegrees());
 }
 
 } // namespace r6v2
