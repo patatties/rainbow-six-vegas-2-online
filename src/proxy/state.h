@@ -63,6 +63,13 @@ void StartMuteThread();
 // devtools.cpp (test mode only)
 void DevStart();
 
+// wndhook.cpp: one central WNDPROC subclass for the main window (handlers return true = consumed)
+typedef bool (*WndHandler)(HWND h, UINT m, WPARAM w, LPARAM l);
+void WndHookAdd(WndHandler fn);
+void WndHookInstall();
+bool NetUiWndProc(HWND h, UINT m, WPARAM w, LPARAM l); // netui.cpp
+bool FovUiWndProc(HWND h, UINT m, WPARAM w, LPARAM l); // fovui.cpp
+
 // fov.cpp
 void FovUpdate(int w, int h);
 void InstallFovHooks();

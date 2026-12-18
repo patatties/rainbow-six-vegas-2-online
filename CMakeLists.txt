@@ -48,6 +48,7 @@ add_library(r6v2mod SHARED
     src/proxy/fovui.cpp
     src/proxy/net.cpp
     src/proxy/netui.cpp
+    src/proxy/wndhook.cpp
     src/proxy/registry.cpp
     src/proxy/audio.cpp
     src/proxy/devtools.cpp
@@ -71,6 +72,7 @@ add_library(dinput8 SHARED
     src/proxy/fovui.cpp
     src/proxy/net.cpp
     src/proxy/netui.cpp
+    src/proxy/wndhook.cpp
     src/proxy/registry.cpp
     src/proxy/audio.cpp
     src/proxy/devtools.cpp

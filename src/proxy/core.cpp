@@ -416,8 +416,8 @@ void ModInit(bool injected) {
 
     LogW(L"settings: %dx%d mode=%s fps_cap=%d vsync=%d hor_plus=%d fov=%d hud_16x9=%d show_version=%d | test=%d park=%d mute=%d "
          L"no_input_capture=%d fake_focus=%d",
-         g.cfg.width, g.cfg.height, ModeName(g.cfg.mode), g.cfg.fpsCap, g.cfg.vsync, g.cfg.horPlus, g.cfg.hud16x9,
-         g.cfg.showVersion, g.test, g.park, g.mute, g.noInputCapture, g.fakeFocus);
+         g.cfg.width, g.cfg.height, ModeName(g.cfg.mode), g.cfg.fpsCap, g.cfg.vsync, g.cfg.horPlus, g.cfg.fov,
+         g.cfg.hud16x9, g.cfg.showVersion, g.test, g.park, g.mute, g.noInputCapture, g.fakeFocus);
     LogW(L"state dir: %s", MyGamesDir().c_str());
     if (g.cfg.hud16x9 != g.cfg.horPlus)
         Log("note: the game lays out HUD/menus with the same aspect value as the 3D view, so hud_16x9 follows hor_plus "

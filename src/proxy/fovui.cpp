@@ -208,9 +208,8 @@ void FovUiDraw(void* d3dDevice, int bbW, int bbH) {
 }
 
 // ---------------------------------------------------------------- input ----
-static WNDPROC g_oldProc = nullptr;
-static HWND g_subclassed = nullptr;
-
+// Called by the central window hook (wndhook.cpp) before the game's own procedure. Returns true
+// when the message is consumed (the game never sees it).
 static void SetFromX(int x, int clientW, int clientH) {
     Layout L = GetLayout(clientW, clientH);
     float t = (x - L.sx) / (L.sw > 0 ? L.sw : 1);
@@ -219,55 +218,67 @@ static void SetFromX(int x, int clientW, int clientH) {
     FovSet(deg, !g.test);
 }
 
-static LRESULT CALLBACK FovUiWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (g_force != -1 && !NetUiOpen() && FovUiActive()) {
-        if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
-            int vk = (int)w;
-            bool repeat = (l & 0x40000000) != 0;
-            if (vk == VK_F7 && !repeat) { g_focused = !g_focused; Log("fovui: %s", g_focused ? "focused" : "unfocused"); return 0; }
-            if (g_focused) {
-                int step = (GetKeyState(VK_SHIFT) & 0x8000) ? 5 : 1;
-                if (vk == VK_LEFT) { FovSet(FovCurrent() - step, !g.test); return 0; }
-                if (vk == VK_RIGHT) { FovSet(FovCurrent() + step, !g.test); return 0; }
-                if (vk == VK_DOWN) { FovSet(FovCurrent() - 5, !g.test); return 0; }
-                if (vk == VK_UP) { FovSet(FovCurrent() + 5, !g.test); return 0; }
-                if (vk == 'R') { FovSet(90, !g.test); return 0; }
-                if (vk == VK_RETURN || vk == VK_ESCAPE) { g_focused = false; return 0; }
-            }
+bool FovUiWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    if (g_force == -1 || NetUiOpen()) return false;
+    if (!FovUiActive()) {
+        if (g_dragging) {
+            g_dragging = false;
+            if (GetCapture() == h) ReleaseCapture();
         }
-        if (m == WM_LBUTTONDOWN || m == WM_MOUSEMOVE || m == WM_LBUTTONUP) {
-            RECT rc; GetClientRect(h, &rc);
-            int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
-            int x = (short)LOWORD(l), y = (short)HIWORD(l);
-            Layout L = GetLayout(cw, ch);
-            bool inSlider = x >= L.sx - 12 && x <= L.sx + L.sw + 12 && y >= L.sy - 16 && y <= L.sy + L.sh + 16;
-            if (m == WM_LBUTTONDOWN && inSlider) {
-                g_dragging = true;
-                SetFromX(x, cw, ch);
-                Log("fovui: slider click x=%d -> %d deg", x, FovCurrent());
-                return 0;
-            }
-            if (m == WM_MOUSEMOVE && g_dragging) { SetFromX(x, cw, ch); return 0; }
-            if (m == WM_LBUTTONUP && g_dragging) { g_dragging = false; Log("fovui: slider release -> %d deg", FovCurrent()); return 0; }
+        return false;
+    }
+    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
+        int vk = (int)w;
+        bool repeat = (l & 0x40000000) != 0;
+        if (vk == VK_F7 && !repeat) { g_focused = !g_focused; Log("fovui: %s", g_focused ? "focused" : "unfocused"); return true; }
+        if (g_focused) {
+            int step = (GetKeyState(VK_SHIFT) & 0x8000) ? 5 : 1;
+            if (vk == VK_LEFT) { FovSet(FovCurrent() - step, !g.test); return true; }
+            if (vk == VK_RIGHT) { FovSet(FovCurrent() + step, !g.test); return true; }
+            if (vk == VK_DOWN) { FovSet(FovCurrent() - 5, !g.test); return true; }
+            if (vk == VK_UP) { FovSet(FovCurrent() + 5, !g.test); return true; }
+            if (vk == 'R') { FovSet(90, !g.test); return true; }
+            if (vk == VK_RETURN || vk == VK_ESCAPE) { g_focused = false; Log("fovui: unfocused (key)"); return true; }
         }
     }
-    return CallWindowProcW(g_oldProc, h, m, w, l);
-}
-
-static void Subclass() {
-    HWND h = g.mainWnd;
-    if (!h) return;
-    WNDPROC cur = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(h, GWLP_WNDPROC));
-    if (h == g_subclassed && cur == FovUiWndProc) return;
-    g_oldProc = cur;
-    SetWindowLongPtrW(h, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(FovUiWndProc));
-    g_subclassed = h;
-    Log("fovui: window hook on %p", h);
+    if (m == WM_CAPTURECHANGED) {
+        if (g_dragging) {
+            g_dragging = false;
+            Log("fovui: slider drag cancelled (capture lost) -> %d deg", FovCurrent());
+        }
+        return false;
+    }
+    if (m == WM_LBUTTONDOWN || m == WM_MOUSEMOVE || m == WM_LBUTTONUP) {
+        RECT rc; GetClientRect(h, &rc);
+        int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
+        if (cw <= 0 || ch <= 0) return false;
+        int x = (short)LOWORD(l), y = (short)HIWORD(l);
+        Layout L = GetLayout(cw, ch);
+        bool inSlider = x >= L.sx - 12 && x <= L.sx + L.sw + 12 && y >= L.sy - 16 && y <= L.sy + L.sh + 16;
+        if (m == WM_LBUTTONDOWN && inSlider) {
+            g_dragging = true;
+            SetCapture(h); // keep receiving WM_MOUSEMOVE when the cursor leaves the slider/window
+            SetFromX(x, cw, ch);
+            Log("fovui: slider click x=%d -> %d deg", x, FovCurrent());
+            return true;
+        }
+        if (m == WM_MOUSEMOVE && g_dragging) { SetFromX(x, cw, ch); return true; }
+        if (m == WM_LBUTTONUP && g_dragging) {
+            g_dragging = false;
+            if (GetCapture() == h) ReleaseCapture();
+            Log("fovui: slider release -> %d deg", FovCurrent());
+            return true;
+        }
+    }
+    return false;
 }
 
 // Called from Present (before NetUiDraw) so the subclass is installed as soon as the window exists.
 void FovUiFrame() {
-    if (g_force != -1) Subclass();
+    if (g_force == -1) return;
+    WndHookAdd(FovUiWndProc);
+    WndHookInstall();
+    if (g_focused && !FovUiActive()) { g_focused = false; Log("fovui: unfocused (video menu closed)"); }
 }
 
 } // namespace r6v2

@@ -20,8 +20,6 @@ namespace r6v2 {
 
 static std::atomic<bool> g_open{false};
 static int g_hotkey = VK_F8;
-static WNDPROC g_oldProc = nullptr;
-static HWND g_subclassed = nullptr;
 static std::mutex g_keyMx;
 static std::vector<int> g_keys;
 
@@ -44,36 +42,27 @@ static std::wstring Upper(std::wstring s) {
 }
 
 // ------------------------------------------------------------------ input ----
-static LRESULT CALLBACK UiWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+// Called by the central window hook (wndhook.cpp) before the game's own procedure. Returns true
+// when the message is consumed (the game never sees it).
+bool NetUiWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
+    (void)h;
     if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
         bool repeat = (l & 0x40000000) != 0;
         if ((int)w == g_hotkey) {
             if (!repeat) { std::lock_guard<std::mutex> lk(g_keyMx); g_keys.push_back(-1); }
-            return 0;
+            return true;
         }
         if (g_open) {
             std::lock_guard<std::mutex> lk(g_keyMx);
             g_keys.push_back((int)w);
-            return 0;
+            return true;
         }
     }
     if (g_open && (m == WM_KEYUP || m == WM_SYSKEYUP || m == WM_CHAR || m == WM_SYSCHAR || m == WM_LBUTTONDOWN ||
                    m == WM_LBUTTONUP || m == WM_RBUTTONDOWN || m == WM_RBUTTONUP || m == WM_MOUSEWHEEL))
-        return 0;
-    if (g_open == false && (m == WM_KEYUP) && (int)w == g_hotkey) return 0;
-    return CallWindowProcW(g_oldProc, h, m, w, l);
-}
-
-static void Subclass() {
-    HWND h = g.mainWnd;
-    if (!h) return;
-    WNDPROC cur = reinterpret_cast<WNDPROC>(GetWindowLongPtrW(h, GWLP_WNDPROC));
-    if (h == g_subclassed && cur == UiWndProc) return;
-    g_oldProc = cur;
-    SetWindowLongPtrW(h, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(UiWndProc));
-    if (h != g_subclassed) Log("netui: keyboard hook on the game window %p (hotkey VK %d)", h, g_hotkey);
-    else Log("netui: window procedure had been replaced, hook re-applied");
-    g_subclassed = h;
+        return true;
+    if (g_open == false && (m == WM_KEYUP) && (int)w == g_hotkey) return true;
+    return false;
 }
 
 void NetUiToggle() { std::lock_guard<std::mutex> lk(g_keyMx); g_keys.push_back(-1); }
@@ -420,7 +409,7 @@ static void DrawMenu(IDirect3DDevice9* d, const NetUiState& u, int bbW, int bbH)
 void NetUiDraw(void* d3dDevice, int bbW, int bbH) {
     if (!SteamNetEnabled() || !g.mainWnd || bbW <= 0 || bbH <= 0) return;
     auto* dev = static_cast<IDirect3DDevice9*>(d3dDevice);
-    Subclass();
+    WndHookInstall();
     NetUiState u;
     NetUiSnapshot(u);
     if (u.msgSeq != g_seenMsg) {
@@ -456,6 +445,8 @@ void NetUiInit() {
     else if (k == L"HOME") g_hotkey = VK_HOME;
     else if (k == L"INSERT") g_hotkey = VK_INSERT;
     else if (k.size() > 2 && k[0] == L'0' && k[1] == L'X') g_hotkey = (int)wcstol(k.c_str(), nullptr, 16);
+    WndHookAdd(NetUiWndProc);
+    Log("netui: keyboard handler registered (hotkey VK %d)", g_hotkey);
 }
 
 } // namespace r6v2
