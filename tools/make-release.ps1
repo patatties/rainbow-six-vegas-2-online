@@ -65,6 +65,7 @@ Rainbow Six Vegas 2 Online v$Version - fresh start on the ISO vanilla (retail 1.
 - v0.1.6: no more Windows 'not responding' prompt during the intro/loading movies (window ghosting disabled; the game finishes loading and shows the menu); VFS read-ahead for the 1 KB .usdx streaming reads; hang stack dump in r6v2mod.log.
 - v0.1.7: ultrawide resolutions in the in-game video menu (2560x1080, 3440x1440, 3840x1080, 5120x1440, 2560x1440, desktop mode) and an adjustable Field of View panel in the Video menu (F7, arrows, slider, R reset, saved in r6v2mod.ini, --fov N).
 - v0.1.8: fix the crash right before the main menu (netui and fovui each subclassed the game window, so their window procedures recursed into each other on every message; now one central window subclass passes messages to netui/fovui in a fixed order and then to the game); FOV slider keeps tracking while dragging; the settings log line shows the real fov value.
+- v0.1.9: Field of View is a normal option row in the in-game Video menu (below the eight native options, same style, normal Up/Down/Left/Right and click/drag slider; no F7 toggle, no floating panel, no mouse-over glitch).
 "@
     $files = $assets + "checksums.txt"
     $paths = $files | ForEach-Object { Join-Path $out $_ }
