@@ -442,6 +442,8 @@ static void Exec(const std::string& line) {
         FovSet(atoi(a[1].c_str()), false);
     } else if (c == "fovsave" && a.size() >= 2) {
         FovSet(atoi(a[1].c_str()), true);
+    } else if (c == "projtest") {
+        FovSelfTest();
     } else if (c == "fovui" && a.size() >= 2) {
         if (a[1] == "on") FovUiSetForce(1);
         else if (a[1] == "off") FovUiSetForce(-1);

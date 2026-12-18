@@ -8,6 +8,8 @@
 #include <vector>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
+#include <cstring>
 #include "d3dxfont.h"
 #include "steamnet.h"
 
@@ -32,6 +34,8 @@ static CreateDevice_t oCreateDevice = nullptr;
 static Reset_t oReset = nullptr;
 static Present_t oPresent = nullptr;
 static SCPresent_t oSCPresent = nullptr;
+static bool g_exFallback = false; // device/D3D came from the Direct3D9Ex fallback (QA / no legacy D3D)
+static void ReapplyDeviceHooks(void** vt);
 
 static ID3DXFontMin* g_font = nullptr;
 static bool g_fontTried = false;
@@ -350,6 +354,7 @@ void BurstOnPresent(IDirect3DDevice9* dev);
 // -------------------------------------------------------------- hooks ----
 static void BeforePresent(IDirect3DDevice9* dev) {
     ++g_presentCalls;
+    if (g_exFallback) { void** vt = *reinterpret_cast<void***>(dev); ReapplyDeviceHooks(vt); }
     if (!g_bbW) { // late attach: we did not see CreateDevice/Reset
         IDirect3DSurface9* bb = nullptr;
         if (SUCCEEDED(dev->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) {
@@ -458,7 +463,13 @@ static HRESULT STDMETHODCALLTYPE hReset(IDirect3DDevice9* d, D3DPRESENT_PARAMETE
     if (g_font) g_font->OnLostDevice();
     NetUiDevLost();
     FovUiDevLost();
+    void** vtBefore = *reinterpret_cast<void***>(d);
     HRESULT hr = oReset(d, pp);
+    void** vtAfter = *reinterpret_cast<void***>(d);
+    Log("hReset vtable before=%p after=%p", vtBefore, vtAfter);
+    if (hr == D3D_OK) { // a Reset may hand out a fresh device vtable: put our pool hooks back at once
+        ReapplyDeviceHooks(vtAfter);
+    }
     if (g_font) g_font->OnResetDevice();
     NetUiDevReset();
     FovUiDevReset();
@@ -470,11 +481,151 @@ static HRESULT STDMETHODCALLTYPE hReset(IDirect3DDevice9* d, D3DPRESENT_PARAMETE
 static IDirect3DDevice9* g_dev = nullptr;   // the game's device (one reference held, see HookDevice)
 static IDirect3DSwapChain9* g_sc = nullptr;
 
+
+using CreateTexture_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL,
+                                                    IDirect3DTexture9**, HANDLE*);
+using CreateVolTex_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL,
+                                                   IDirect3DVolumeTexture9**, HANDLE*);
+using CreateCubeTex_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, DWORD, D3DFORMAT, D3DPOOL,
+                                                    IDirect3DCubeTexture9**, HANDLE*);
+using CreateVB_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, DWORD, DWORD, D3DPOOL, IDirect3DVertexBuffer9**, HANDLE*);
+using CreateIB_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, DWORD, D3DFORMAT, D3DPOOL, IDirect3DIndexBuffer9**,
+                                               HANDLE*);
+static CreateTexture_t oCreateTexture = nullptr;
+static CreateVolTex_t oCreateVolTex = nullptr;
+static CreateCubeTex_t oCreateCubeTex = nullptr;
+static CreateVB_t oCreateVB = nullptr;
+static CreateIB_t oCreateIB = nullptr;
+
+// D3D9Ex devices reject D3DPOOL_MANAGED (D3DERR_INVALIDCALL). The game was written for plain
+// D3D9 and creates most menu textures / vertex buffers as managed. Only on the Ex fallback path
+// these hooks turn managed resources into dynamic default-pool ones, which behave the same for
+// the game (created empty, filled with Lock, drawn) and let the real game run on desktops where
+// legacy D3D9 cannot create a device (QA). Never installed when legacy D3D9 works.
+static DWORD ExUsage(DWORD usage) {
+    if (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL | D3DUSAGE_QUERY_LEGACYBUMPMAP)) return usage;
+    return usage | D3DUSAGE_DYNAMIC;
+}
+static HRESULT STDMETHODCALLTYPE hCreateTexture(IDirect3DDevice9* d, UINT w, UINT h, UINT lv, DWORD usage, D3DFORMAT fmt,
+                                                D3DPOOL pool, IDirect3DTexture9** out, HANDLE* sh) {
+    if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
+    HRESULT hr = oCreateTexture(d, w, h, lv, usage, fmt, pool, out, sh);
+    if (FAILED(hr) && g_exFallback) Log("ExTex FAIL %08X %ux%u lv=%u usage=%X fmt=%d pool=%d", hr, w, h, lv, usage, (int)fmt, (int)pool);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE hCreateVolTex(IDirect3DDevice9* d, UINT w, UINT h, UINT dp, UINT lv, DWORD usage,
+                                               D3DFORMAT fmt, D3DPOOL pool, IDirect3DVolumeTexture9** out, HANDLE* sh) {
+    if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
+    HRESULT hr = oCreateVolTex(d, w, h, dp, lv, usage, fmt, pool, out, sh);
+    if (FAILED(hr) && g_exFallback) Log("ExVolTex FAIL %08X %ux%ux%u usage=%X fmt=%d pool=%d", hr, w, h, dp, usage, (int)fmt, (int)pool);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE hCreateCubeTex(IDirect3DDevice9* d, UINT edge, UINT lv, DWORD usage, D3DFORMAT fmt,
+                                                D3DPOOL pool, IDirect3DCubeTexture9** out, HANDLE* sh) {
+    if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
+    HRESULT hr = oCreateCubeTex(d, edge, lv, usage, fmt, pool, out, sh);
+    if (g_exFallback) Log("ExCube %08X edge=%u lv=%u usage=%X fmt=%d pool=%d out=%p", hr, edge, lv, usage, (int)fmt, (int)pool, out ? *out : nullptr);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE hCreateVB(IDirect3DDevice9* d, UINT len, DWORD usage, DWORD fvf, D3DPOOL pool,
+                                           IDirect3DVertexBuffer9** out, HANDLE* sh) {
+    if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
+    HRESULT hr = oCreateVB(d, len, usage, fvf, pool, out, sh);
+    if (FAILED(hr) && g_exFallback) Log("ExVB FAIL %08X len=%u usage=%X fvf=%X pool=%d", hr, len, usage, fvf, (int)pool);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE hCreateIB(IDirect3DDevice9* d, UINT len, DWORD usage, D3DFORMAT fmt, D3DPOOL pool,
+                                           IDirect3DIndexBuffer9** out, HANDLE* sh) {
+    if (pool == D3DPOOL_MANAGED) { pool = D3DPOOL_DEFAULT; usage = ExUsage(usage); }
+    HRESULT hr = oCreateIB(d, len, usage, fmt, pool, out, sh);
+    if (FAILED(hr) && g_exFallback) Log("ExIB FAIL %08X len=%u usage=%X fmt=%d pool=%d", hr, len, usage, (int)fmt, (int)pool);
+    return hr;
+}
+
+using CreateRT_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, D3DFORMAT, D3DMULTISAMPLE_TYPE, DWORD, BOOL,
+                                               IDirect3DSurface9**, HANDLE*);
+using CreateDS_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, D3DFORMAT, D3DMULTISAMPLE_TYPE, DWORD, BOOL,
+                                               IDirect3DSurface9**, HANDLE*);
+using CreateOff_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, UINT, UINT, D3DFORMAT, D3DPOOL, IDirect3DSurface9**, HANDLE*);
+static CreateRT_t oCreateRT = nullptr;
+static CreateDS_t oCreateDS = nullptr;
+static CreateOff_t oCreateOff = nullptr;
+static HRESULT STDMETHODCALLTYPE hCreateRT(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms,
+                                           DWORD msq, BOOL lockable, IDirect3DSurface9** out, HANDLE* sh) {
+    HRESULT hr = oCreateRT(d, w, h, fmt, ms, msq, lockable, out, sh);
+    if (FAILED(hr) && g_exFallback) Log("ExRT FAIL %08X %ux%u fmt=%d ms=%d lock=%d", hr, w, h, (int)fmt, (int)ms, (int)lockable);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE hCreateDS(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT fmt, D3DMULTISAMPLE_TYPE ms,
+                                           DWORD msq, BOOL discard, IDirect3DSurface9** out, HANDLE* sh) {
+    HRESULT hr = oCreateDS(d, w, h, fmt, ms, msq, discard, out, sh);
+    if (FAILED(hr) && g_exFallback) Log("ExDS FAIL %08X %ux%u fmt=%d ms=%d", hr, w, h, (int)fmt, (int)ms);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE hCreateOff(IDirect3DDevice9* d, UINT w, UINT h, D3DFORMAT fmt, D3DPOOL pool,
+                                            IDirect3DSurface9** out, HANDLE* sh) {
+    HRESULT hr = oCreateOff(d, w, h, fmt, pool, out, sh);
+    if (FAILED(hr) && g_exFallback) Log("ExOff FAIL %08X %ux%u fmt=%d pool=%d", hr, w, h, (int)fmt, (int)pool);
+    return hr;
+}
+
+using CreateVS_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, const DWORD*, IDirect3DVertexShader9**);
+using CreatePS_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3DDevice9*, const DWORD*, IDirect3DPixelShader9**);
+static CreateVS_t oCreateVS = nullptr;
+static CreatePS_t oCreatePS = nullptr;
+static HRESULT STDMETHODCALLTYPE hCreateVS(IDirect3DDevice9* d, const DWORD* code, IDirect3DVertexShader9** out) {
+    if (!oCreateVS) { Log("hCreateVS: oCreateVS NULL!"); return E_FAIL; }
+    HRESULT hr = oCreateVS(d, code, out);
+    if (g_exFallback) Log("ExVS %08X out=%p", hr, out ? *out : nullptr);
+    return hr;
+}
+static HRESULT STDMETHODCALLTYPE hCreatePS(IDirect3DDevice9* d, const DWORD* code, IDirect3DPixelShader9** out) {
+    if (!oCreatePS) { Log("hCreatePS: oCreatePS NULL!"); return E_FAIL; }
+    HRESULT hr = oCreatePS(d, code, out);
+    if (g_exFallback) Log("ExPS %08X out=%p", hr, out ? *out : nullptr);
+    return hr;
+}
+static void HookExPoolEmulation(void** vt) {
+    if (!g_exFallback) return;
+    PatchVtbl(vt, 91, reinterpret_cast<void*>(hCreateVS), reinterpret_cast<void**>(&oCreateVS));
+    PatchVtbl(vt, 106, reinterpret_cast<void*>(hCreatePS), reinterpret_cast<void**>(&oCreatePS));
+    PatchVtbl(vt, 28, reinterpret_cast<void*>(hCreateRT), reinterpret_cast<void**>(&oCreateRT));
+    PatchVtbl(vt, 29, reinterpret_cast<void*>(hCreateDS), reinterpret_cast<void**>(&oCreateDS));
+    PatchVtbl(vt, 36, reinterpret_cast<void*>(hCreateOff), reinterpret_cast<void**>(&oCreateOff));
+    PatchVtbl(vt, 23, reinterpret_cast<void*>(hCreateTexture), reinterpret_cast<void**>(&oCreateTexture));
+    PatchVtbl(vt, 24, reinterpret_cast<void*>(hCreateVolTex), reinterpret_cast<void**>(&oCreateVolTex));
+    PatchVtbl(vt, 25, reinterpret_cast<void*>(hCreateCubeTex), reinterpret_cast<void**>(&oCreateCubeTex));
+    PatchVtbl(vt, 26, reinterpret_cast<void*>(hCreateVB), reinterpret_cast<void**>(&oCreateVB));
+    PatchVtbl(vt, 27, reinterpret_cast<void*>(hCreateIB), reinterpret_cast<void**>(&oCreateIB));
+    Log("D3D9Ex fallback: managed pool mapped to dynamic default (textures/VB/IB)");
+}
+
+static DWORD WINAPI ExReapplyThread(LPVOID) {
+    // On the D3D9Ex fallback the runtime restores the device vtable entries to its own functions
+    // shortly after CreateDevice/Reset (observed ~70 ms after Reset), which would drop the managed
+    // pool mapping right when the game creates resources. Keep putting our hooks back in front.
+    for (;;) {
+        if (g_dev) {
+            __try {
+                void** vt = *reinterpret_cast<void***>(g_dev);
+                ReapplyDeviceHooks(vt);
+            } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        }
+        Sleep(1);
+    }
+    return 0;
+}
+
 static void HookDevice(IDirect3DDevice9* dev) {
     void** vt = *reinterpret_cast<void***>(dev);
     PatchVtbl(vt, 16, reinterpret_cast<void*>(hReset), reinterpret_cast<void**>(&oReset));
     PatchVtbl(vt, 17, reinterpret_cast<void*>(hPresent), reinterpret_cast<void**>(&oPresent));
+    HookExPoolEmulation(vt);
     if (g.test && !oSetRT) InstallTraceHooks(vt);
+    if (g_exFallback) {
+        static bool started = false;
+        if (!started) { started = true; HANDLE t = CreateThread(nullptr, 0, ExReapplyThread, nullptr, 0, nullptr); if (t) CloseHandle(t); }
+    }
     if (!fReset) fReset = oReset;
     if (!fPresent) fPresent = oPresent;
     IDirect3DSwapChain9* sc = nullptr;
@@ -501,13 +652,29 @@ static int Rechain(void** vt, int idx, void* ours, void** orig, const char* name
     return 1;
 }
 
+static void ReapplyDeviceHooks(void** vt) {
+    Rechain(vt, 16, reinterpret_cast<void*>(hReset), reinterpret_cast<void**>(&oReset), "Reset");
+    Rechain(vt, 17, reinterpret_cast<void*>(hPresent), reinterpret_cast<void**>(&oPresent), "Present");
+    if (!g_exFallback) return;
+    Rechain(vt, 23, reinterpret_cast<void*>(hCreateTexture), reinterpret_cast<void**>(&oCreateTexture), "CreateTexture");
+    Rechain(vt, 24, reinterpret_cast<void*>(hCreateVolTex), reinterpret_cast<void**>(&oCreateVolTex), "CreateVolumeTexture");
+    Rechain(vt, 25, reinterpret_cast<void*>(hCreateCubeTex), reinterpret_cast<void**>(&oCreateCubeTex), "CreateCubeTexture");
+    Rechain(vt, 26, reinterpret_cast<void*>(hCreateVB), reinterpret_cast<void**>(&oCreateVB), "CreateVertexBuffer");
+    Rechain(vt, 27, reinterpret_cast<void*>(hCreateIB), reinterpret_cast<void**>(&oCreateIB), "CreateIndexBuffer");
+    Rechain(vt, 28, reinterpret_cast<void*>(hCreateRT), reinterpret_cast<void**>(&oCreateRT), "CreateRenderTarget");
+    Rechain(vt, 29, reinterpret_cast<void*>(hCreateDS), reinterpret_cast<void**>(&oCreateDS), "CreateDepthStencilSurface");
+    Rechain(vt, 36, reinterpret_cast<void*>(hCreateOff), reinterpret_cast<void**>(&oCreateOff), "CreateOffscreenPlainSurface");
+    Rechain(vt, 91, reinterpret_cast<void*>(hCreateVS), reinterpret_cast<void**>(&oCreateVS), "CreateVertexShader");
+    Rechain(vt, 106, reinterpret_cast<void*>(hCreatePS), reinterpret_cast<void**>(&oCreatePS), "CreatePixelShader");
+}
+
 int D3DWatchdog() {
     if (!g_dev) return 0;
     int n = 0;
     __try {
         void** vt = *reinterpret_cast<void***>(g_dev);
-        n += Rechain(vt, 16, reinterpret_cast<void*>(hReset), reinterpret_cast<void**>(&oReset), "Reset");
-        n += Rechain(vt, 17, reinterpret_cast<void*>(hPresent), reinterpret_cast<void**>(&oPresent), "Present");
+        n += (int)0;
+        ReapplyDeviceHooks(vt);
         if (g_sc) {
             void** svt = *reinterpret_cast<void***>(g_sc);
             n += Rechain(svt, 3, reinterpret_cast<void*>(hSCPresent), reinterpret_cast<void**>(&oSCPresent), "SwapChain::Present");
@@ -620,8 +787,34 @@ static HRESULT STDMETHODCALLTYPE hEnumAdapterModes(IDirect3D9* d3d, UINT adapter
     return D3D_OK;
 }
 
+static IDirect3D9* CreateWithEx(UINT sdk, bool force) {
+    // QA / fallback path: Direct3D9Ex works on desktops where the legacy Direct3DCreate9 /
+    // CreateDevice fails with D3DERR_NOTAVAILABLE (headless / inactive input desktop). The
+    // returned pointer is an IDirect3D9Ex whose base IDirect3D9 vtable has the same slots, so
+    // every hook in this file keeps working. Never used when legacy Direct3DCreate9 succeeds,
+    // unless R6V2MOD_D3D9EX=1 is set explicitly.
+    wchar_t env[8] = {0};
+    if (!force && GetEnvironmentVariableW(L"R6V2MOD_D3D9EX", env, 8) == 0) return nullptr;
+    HMODULE mod = GetModuleHandleW(L"d3d9.dll");
+    using Create9Ex_t = HRESULT(WINAPI*)(UINT, IDirect3D9Ex**);
+    auto createEx = mod ? reinterpret_cast<Create9Ex_t>(GetProcAddress(mod, "Direct3DCreate9Ex")) : nullptr;
+    if (!createEx) { Log("Direct3DCreate9Ex not available in d3d9.dll"); return nullptr; }
+    IDirect3D9Ex* ex = nullptr;
+    HRESULT hr = createEx(sdk, &ex);
+    Log("Direct3DCreate9Ex(%u) -> hr=%08X ptr=%p", sdk, hr, ex);
+    if (ex) g_exFallback = true; // stays for the process: all devices come from this path
+    return ex ? static_cast<IDirect3D9*>(ex) : nullptr;
+}
+
 static IDirect3D9* WINAPI hDirect3DCreate9(UINT sdk) {
     IDirect3D9* d3d = oDirect3DCreate9(sdk);
+    if (!d3d) {
+        d3d = CreateWithEx(sdk, true);
+        if (d3d) Log("Direct3DCreate9 failed; using Direct3D9Ex fallback");
+    } else {
+        IDirect3D9* ex = CreateWithEx(sdk, false); // only if R6V2MOD_D3D9EX=1
+        if (ex) { d3d->Release(); d3d = ex; Log("R6V2MOD_D3D9EX=1: using Direct3D9Ex"); }
+    }
     Log("Direct3DCreate9(%u) -> %p", sdk, d3d);
     if (d3d) {
         void** vt = *reinterpret_cast<void***>(d3d);
@@ -643,6 +836,7 @@ void D3DLateAttach() {
     auto create = d3d9 ? reinterpret_cast<Direct3DCreate9_t>(GetProcAddress(d3d9, "Direct3DCreate9")) : nullptr;
     if (!create) { Log("late attach: d3d9.dll not loaded"); return; }
     IDirect3D9* d3d = create(D3D_SDK_VERSION);
+    if (!d3d) d3d = CreateWithEx(D3D_SDK_VERSION, false);
     if (!d3d) { Log("late attach: Direct3DCreate9 failed"); return; }
     void** vt = *reinterpret_cast<void***>(d3d);
     if (!oCreateDevice) PatchVtbl(vt, 16, reinterpret_cast<void*>(hCreateDevice), reinterpret_cast<void**>(&oCreateDevice));
@@ -672,6 +866,96 @@ void D3DLateAttach() {
     if (w) DestroyWindow(w);
 }
 
+static bool SafeDword(uintptr_t a, uint32_t& out) {
+    __try { out = *reinterpret_cast<volatile uint32_t*>(a); return true; }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+static LONG CALLBACK CrashVeh(EXCEPTION_POINTERS* ep) {
+    static thread_local bool inVeh = false;
+    if (inVeh) return EXCEPTION_CONTINUE_SEARCH;
+    inVeh = true;
+    DWORD code = ep->ExceptionRecord->ExceptionCode;
+    if (code != 0xC0000005 && code != 0xC000001D && code != 0xC0000094 && code != 0xC00000FD && code != 0x80000003) {
+        inVeh = false;
+        return EXCEPTION_CONTINUE_SEARCH;
+    }
+    __try {
+        auto* c = ep->ContextRecord;
+        uintptr_t eip = (uintptr_t)c->Eip, esp = (uintptr_t)c->Esp;
+        HMODULE m = nullptr;
+        wchar_t mod[MAX_PATH] = L"?";
+        uintptr_t off = eip;
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                               reinterpret_cast<LPCWSTR>(eip), &m)) {
+            GetModuleFileNameW(m, mod, MAX_PATH);
+            off = eip - reinterpret_cast<uintptr_t>(m);
+        }
+        const wchar_t* mn = wcsrchr(mod, L'\\') ? wcsrchr(mod, L'\\') + 1 : mod;
+        Log("EXCEPTION code=%08X eip=%p (%ls+%X) esp=%p eax=%p ebx=%p ecx=%p edx=%p esi=%p edi=%p ebp=%p",
+            (unsigned)code, (void*)eip, mn, (unsigned)off, (void*)esp,
+            (void*)c->Eax, (void*)c->Ebx, (void*)c->Ecx, (void*)c->Edx, (void*)c->Esi, (void*)c->Edi, (void*)c->Ebp);
+        {
+            uint32_t dev = 0, vt = 0, s25 = 0, s23 = 0, s91 = 0;
+            if (SafeDword(0x123e3fd4, dev) && dev && SafeDword(dev, vt) && vt) {
+                SafeDword(vt + 25 * 4, s25); SafeDword(vt + 23 * 4, s23); SafeDword(vt + 91 * 4, s91);
+                Log("EXCEPTION dev=%08X vt=%08X slot23=%08X slot25=%08X slot91=%08X (ours cube=%p tex=%p vs=%p)", dev, vt, s23, s25, s91, (void*)hCreateCubeTex, (void*)hCreateTexture, (void*)hCreateVS);
+            }
+        }
+        char line[1024]; int n = 0;
+        n += sprintf_s(line + n, sizeof line - n, "EXCEPTION stack:");
+        for (int i = 0; i < 64 && n < (int)sizeof line - 12; ++i) {
+            uint32_t v = 0;
+            if (!SafeDword(esp + i * 4, v)) break;
+            n += sprintf_s(line + n, sizeof line - n, " %08X", v);
+        }
+        Log("%s", line);
+        uint32_t ebp = c->Ebp;
+        for (int f = 0; f < 12 && ebp > 0x10000; ++f) {
+            uint32_t next = 0, ret = 0;
+            if (!SafeDword(ebp, next) || !SafeDword(ebp + 4, ret)) break;
+            HMODULE hm = nullptr; wchar_t mm[MAX_PATH] = L"?";
+            uintptr_t ro = ret;
+            if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                   reinterpret_cast<LPCWSTR>(ret), &hm)) {
+                GetModuleFileNameW(hm, mm, MAX_PATH);
+                ro = ret - reinterpret_cast<uintptr_t>(hm);
+            }
+            const wchar_t* mn2 = wcsrchr(mm, L'\\') ? wcsrchr(mm, L'\\') + 1 : mm;
+            Log("EXCEPTION frame %d ebp=%08X ret=%08X (%ls+%X)", f, ebp, ret, mn2, (unsigned)ro);
+            if (next <= ebp) break;
+            ebp = next;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+    inVeh = false;
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+using D3dxTexMem_t = HRESULT(WINAPI*)(IDirect3DDevice9*, LPCVOID, UINT, IDirect3DTexture9**);
+static D3dxTexMem_t oD3dxTexMem = nullptr;
+static HRESULT WINAPI hD3dxTexMem(IDirect3DDevice9* d, LPCVOID src, UINT size, IDirect3DTexture9** out) {
+    HRESULT hr = oD3dxTexMem ? oD3dxTexMem(d, src, size, out) : E_FAIL;
+    if (g_exFallback) Log("D3DXCreateTextureFromFileInMemory %08X size=%u dev=%p out=%p", hr, size, d, out ? *out : nullptr);
+    return hr;
+}
+using D3dxEffect_t = HRESULT(WINAPI*)(IDirect3DDevice9*, LPCVOID, UINT, const void*, void*, DWORD, void*,
+                                     void**, void**);
+static D3dxEffect_t oD3dxEffect = nullptr;
+static HRESULT WINAPI hD3dxEffect(IDirect3DDevice9* d, LPCVOID src, UINT size, const void* macros, void* inc,
+                                  DWORD flags, void* pool, void** out, void** err) {
+    HRESULT hr = oD3dxEffect ? oD3dxEffect(d, src, size, macros, inc, flags, pool, out, err) : E_FAIL;
+    if (FAILED(hr) && g_exFallback) Log("D3DXCreateEffect FAIL %08X size=%u flags=%X", hr, size, flags);
+    return hr;
+}
+
+using D3dxCompile_t = HRESULT(WINAPI*)(LPCVOID, UINT, const void*, void*, LPCSTR, LPCSTR, DWORD, void**, void**, void**);
+static D3dxCompile_t oD3dxCompile = nullptr;
+static HRESULT WINAPI hD3dxCompile(LPCVOID src, UINT size, const void* defines, void* inc, LPCSTR entry, LPCSTR target,
+                                   DWORD flags, void** shader, void** err, void** ctab) {
+    HRESULT hr = oD3dxCompile ? oD3dxCompile(src, size, defines, inc, entry, target, flags, shader, err, ctab) : E_FAIL;
+    if (g_exFallback) Log("D3DXCompileShader %08X target=%s entry=%s", hr, target ? target : "?", entry ? entry : "?");
+    return hr;
+}
+
 void InstallD3DHooks() {
     QueryPerformanceFrequency(&g_qpf);
     timeBeginPeriod(1);
@@ -693,6 +977,17 @@ void InstallD3DHooks() {
         EnsureDir(g.shotDir);
     }
 
+    if (g.test) AddVectoredExceptionHandler(1, CrashVeh);
+    {
+        void* p1 = PatchIat(GetModuleHandleW(nullptr), "d3dx9_36.dll", "D3DXCreateTextureFromFileInMemory",
+                            reinterpret_cast<void*>(hD3dxTexMem));
+        if (p1) oD3dxTexMem = reinterpret_cast<D3dxTexMem_t>(p1);
+        void* p2 = PatchIat(GetModuleHandleW(nullptr), "d3dx9_36.dll", "D3DXCreateEffect", reinterpret_cast<void*>(hD3dxEffect));
+        if (p2) oD3dxEffect = reinterpret_cast<D3dxEffect_t>(p2);
+        void* p3 = PatchIat(GetModuleHandleW(nullptr), "d3dx9_36.dll", "D3DXCompileShader", reinterpret_cast<void*>(hD3dxCompile));
+        if (p3) oD3dxCompile = reinterpret_cast<D3dxCompile_t>(p3);
+        Log("d3dx hooks: texMem=%d effect=%d", p1 ? 1 : 0, p2 ? 1 : 0);
+    }
     void* prev = PatchIat(GetModuleHandleW(nullptr), "d3d9.dll", "Direct3DCreate9", reinterpret_cast<void*>(hDirect3DCreate9));
     if (prev) {
         oDirect3DCreate9 = reinterpret_cast<Direct3DCreate9_t>(prev);

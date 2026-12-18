@@ -17,6 +17,12 @@
 
 namespace r6v2 {
 
+static bool FovDisabled() {
+    static int d = -1;
+    if (d < 0) { wchar_t b[4] = {0}; d = GetEnvironmentVariableW(L"R6V2MOD_NOFOV", b, 4) ? 1 : 0; }
+    return d != 0;
+}
+
 static const uintptr_t kAspectTableRva = 0x184BA70;
 static float* AspectTable() {
     return reinterpret_cast<float*>(reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr)) + kAspectTableRva);
@@ -40,6 +46,7 @@ static bool CheckTable() {
 }
 
 void FovUpdate(int w, int h) {
+    if (FovDisabled()) return;
     if (!g.patchesEnabled || w <= 0 || h <= 0) return;
     float a = g.cfg.horPlus ? float(w) / float(h) : -1.0f;
     if (a == g_applied) return;
@@ -60,6 +67,7 @@ void FovUpdate(int w, int h) {
 static const float kPi = 3.14159265358979323846f;
 static const float kRefAspect = 16.0f / 9.0f;
 
+static volatile int g_projLogCount = 0;
 int FovCurrent() { return g.cfg.fov; }
 
 // The setting is the horizontal FOV in degrees at 16:9. The vertical FOV that goes with it is what
@@ -75,22 +83,27 @@ void FovSet(int deg, bool save) {
     if (deg > 130) deg = 130;
     if (deg == g.cfg.fov) return;
     g.cfg.fov = deg;
-    if (save && !g.test) SaveSettings(g.cfg);
+    bool doSave = save && (!g.test || OptFlag(L"R6V2MOD_TESTSAVE")); // TESTSAVE: QA only, writes the real ini
+    if (doSave) SaveSettings(g.cfg);
     Log("fov: setting %d deg horizontal at 16:9 (vertical %.1f deg)%s", deg, FovVerticalDegrees(),
-        (save && !g.test) ? " saved" : "");
+        doSave ? " saved" : "");
 }
 
+
 // ------------------------------------------------------------ projection hook ----
-using ProjFn = void*(__stdcall*)(float, float, float, float, float);
+// The engine's perspective-matrix builder (RVA 0x1E6580) takes the output matrix in ECX and five
+// floats on the stack (half-FOV, engine constants, aspect, far plane), and returns the matrix.
+// The two call sites in the renderer are patched to call ProjHook, a naked thunk that forwards the
+// caller's ECX explicitly to ProjHookImpl.
+using ProjFn = void*(__thiscall*)(void* self, float, float, float, float, float);
 static const uintptr_t kProjFnRva = 0x1E6580;
 static const uintptr_t kProjCallSites[] = {0x1F5A65, 0x2119C3};
 static ProjFn g_projOrig = nullptr;
 static bool g_projHooked = false;
 static int g_convention = 0; // 0 unknown, 1 vertical half-FOV, 2 horizontal half-FOV
-static int g_projLogCount = 0;
 
-static void* __stdcall ProjHook(float fovHalf, float a2, float a3, float a4, float a5) {
-    void* m = g_projOrig(fovHalf, a2, a3, a4, a5);
+extern "C" void* __stdcall ProjHookImpl(float fovHalf, float a2, float a3, float a4, float a5, void* mat) {
+    void* m = g_projOrig(mat, fovHalf, a2, a3, a4, a5);
     if (!m || fovHalf <= 0.01f || fovHalf > 1.55f) return m;
     float* f = static_cast<float*>(m);
     float m00 = f[0], m11 = f[5];
@@ -122,7 +135,39 @@ static void* __stdcall ProjHook(float fovHalf, float a2, float a3, float a4, flo
     return m;
 }
 
+extern "C" __declspec(naked) void* __stdcall ProjHook() {
+    // entry: [esp]=ret, [esp+4]=fovHalf, +8..+20=a2..a5, ECX=output matrix
+    __asm push ecx
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm call ProjHookImpl
+    __asm ret 0x14
+}
+
+// QA/test helper (devtool "projtest"): call the engine's own perspective-matrix builder through the
+// mod's projection hook with representative arguments, so the effect of the FOV setting on the
+// projection matrix is visible in the log even when the QA menu can't reach a 3D level.
+void FovSelfTest() {
+    if (!g_projHooked || !g_projOrig) { Log("fov: selftest: projection hook not installed"); return; }
+    uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    float gnear = *reinterpret_cast<float*>(base + 0xF842F0); // near-plane constant used at both call sites
+    float aspect = 16.0f / 9.0f;
+    float mat[40] = {0};
+    void* m = ProjHookImpl(0.9f, gnear, gnear, aspect, 10000.0f, mat);
+    if (m) {
+        float* f = static_cast<float*>(m);
+        Log("fov: selftest: engine projection builder via hook: half=0.9 rad aspect=%.4f setting=%d -> M00=%.5f M11=%.5f (M11/M00=%.4f)",
+            aspect, g.cfg.fov, f[0], f[5], f[5] / f[0]);
+    } else {
+        Log("fov: selftest: projection builder returned null");
+    }
+}
+
 void InstallFovHooks() {
+    if (FovDisabled()) { Log("fov: disabled by R6V2MOD_NOFOV"); return; }
     if (g_projHooked) return;
     uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
     g_projOrig = reinterpret_cast<ProjFn>(base + kProjFnRva);

@@ -1,494 +1,301 @@
-// Field of View as a normal row in the game's own Video menu.
+// Field of View as a real native row in the game's Magma Video settings list (v0.2.0).
 //
-// How the game's video menu works (ISO retail 1.00, exe SHA-256 94F62D74...14B86CB4):
-//  - The page is the Magma page P_VideoPC (Settings.mgm). Its option list Lst_Options lives at
-//    design position (8, 90) in a 640x480 design canvas (scaled by client height and centred
-//    horizontally; verified against the main menu: item rows are 33 px apart at 1280x720).
-//  - The rows themselves are created by the game's C++ code (R6MagmaSettingsVideo), not by data:
-//    it fills exactly 8 rows of the B_Settings item area (620x20 design units, spacing 2):
-//    0 SCREEN ASPECT RATIO, 1 RESOLUTION, 2 ANTIALIASING, 3 VERTICAL SYNCHRONIZATION,
-//    4 HARDWARE SKINNING, 5 SHADOW QUALITY, 6 MOTION BLUR, 7 BLUR QUALITY.
-//    Labels/values are updated through the Magma widget API (0xBE9610 -> 0xC5BE40 with
-//    UTF-16 localization keys in .rdata); there is no data hook to append a 9th native item, so
-//    the mod draws row 8 (FIELD OF VIEW) in the same item area, right below row 7, with the
-//    game's own menu font (KellerGame\Content\Menus\Fonts\R6_TXT.ttf) and the same high-light
-//    bar as the native rows.
-//  - The page object is created when the Video page opens and destroyed when it closes. We hook
-//    the vtable at RVA 0x15D069C (its destructor is slot 1, the event handlers slots 2..6) to
-//    know exactly when the page is open.
+// The video page (P_VideoPC in Settings.mgm) is driven by C++ class R6MagmaSettingsVideo.
+// Its option list widget Lst_Options (widget pointer at page+0x70) is filled by the game through
+// the Magma list API. We append a 10th item through that same API, so the native list widget draws
+// it, highlights it, scrolls it and moves the selection over it exactly like the built-in rows.
+// Activating the row (Enter or mouse click) goes through the page's own accept handler; the row
+// switch in that handler only covers the 9 built-in rows, so for row 9 we call the same native
+// chooser opener the other rows use. The chooser popup itself is the native popup list: our
+// populate/chosen hooks only fill it with 70..130 and apply the picked value through FovSet().
+// There is no own drawing and no own input handling.
 //
-// Input: normal menu navigation. Up/Down walk the native rows and continue onto the FOV row
-// below the last one; while the FOV row is selected Left/Right change the value (+-1, Shift +-5)
-// and R resets to 90. With the mouse, a click on the row selects it, a click on the slider part
-// (the value column) sets the value and dragging keeps adjusting. There is no hover effect and
-// no separate focus mode (the old F7 toggle and floating panel are gone): mouse movements that
-// are not part of a drag are passed straight to the game untouched.
-//
-// The value is the horizontal FOV in degrees at 16:9 (70..130, default 90); the vertical FOV
-// follows from it and is what the projection hook keeps constant on wider screens (Hor+).
-// It is applied live by ProjHook and saved in r6v2mod.ini [display] fov.
+// Binary facts (R6Vegas2_Game.exe, base 0x10900000, RVAs):
+//   * R6MagmaSettingsVideo main vtable first method at RVA 0x15D0764.
+//     slot 5 (0xBC20E0) = page create: appends 9 blank items; slot 8 (0xBC17F0) = update values.
+//   * R6MagmaSettingsVideo subobject vtable RVA 0x15D0724, slot 3 (0xBC08F0) = accept/activate the
+//     selected row:  cmp row,8 / ja return 0  -> row 9 never reaches the chooser opener
+//     (0xBE94E0: builds the row rect and calls the native popup machinery 0xBA5040 -> 0xBA4D10).
+//   * Lst_Options widget (page+0x70): item vector at +0x74 (begin) / +0x78 (end) / +0x7c (cap),
+//     item size 0x50, item count at +0xa8 (byte), selected row index at +0xac (word).
+//   * AddItem  RVA 0xC5E0E0: void* __thiscall(widget, const wchar_t* text, int tag)
+//   * SetItem  RVA 0xBE9610: void __cdecl(widget, int index, const wchar_t* label, const wchar_t* value)
+//   * List select/refresh: 0xC56430(widget, index, 0, 0), 0xC56E00(widget).
+//   * Callback interface subobject at page+0x60 (vtable RVA 0x15D06A0):
+//       slot 1 (0xBC0B50) fills the popup chooser for the selected row (row switch 0..8);
+//       slot 2 (0xBC1570) applies the chosen value (row 0..8) and refreshes the page.
+//     Both are hooked so that row 9 populates its own 70..130 choice list and applies the pick.
 #include "state.h"
 #include "log.h"
-#include "steamnet.h"
-#include "d3dxfont.h"
-#include "vfs.h"
-#include <d3d9.h>
 #include <atomic>
 #include <string>
-#include <vector>
 
-// ---------------------------------------------------------------- vtable stubs ----
-// Slot 0 of the hooked range is the MSVC RTTI pointer in front of the real vtable (never
-// called); slot 1 is the deleting destructor; slots 2..6 are the Magma event handlers.
-// A handler running means the video page is open; the destructor means it just closed.
-extern "C" {
-volatile LONG g_fovVideoTick = 0;
-void* g_fovVt[7] = {nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
-}
-void FovUiStub0() { __asm { jmp dword ptr [g_fovVt] } }
-extern "C" void FovUiEventThunk();
-extern "C" void FovUiDestroyThunk();
-#define FOV_STUB_CALL(n, fn) \
-    __declspec(naked) void FovUiStub##n() { \
-        __asm pushad __asm pushfd __asm call fn __asm popfd __asm popad __asm jmp dword ptr [g_fovVt + (n) * 4] \
-    }
-FOV_STUB_CALL(1, FovUiDestroyThunk)
-FOV_STUB_CALL(2, FovUiEventThunk)
-FOV_STUB_CALL(3, FovUiEventThunk)
-FOV_STUB_CALL(4, FovUiEventThunk)
-FOV_STUB_CALL(5, FovUiEventThunk)
-FOV_STUB_CALL(6, FovUiEventThunk)
 
 namespace r6v2 {
-
-// Navigation state (declared early: the page event thunks reset it).
-static bool g_fovSel = false;   // FOV row is the selected menu item
-static int g_sel = 0;           // native selected row 0..7 (mirrored from keys/clicks)
-static bool g_dragging = false; // mouse drag on the FOV slider
-static bool g_clickHeld = false; // a left-button down on the FOV row was consumed
-static bool g_ownRelease = false; // ReleaseCapture() from our own drag end
-
-static const uintptr_t kVideoVtRva = 0x15D069C;
-static const uintptr_t kVideoVtExpected[7] = {0x16CFC4C, 0xBC1450, 0xBC0B50, 0xBC1570, 0xBC09E0, 0xBA43D0, 0xBC0920};
-static void* const kStubs[7] = {(void*)&FovUiStub0, (void*)&FovUiStub1, (void*)&FovUiStub2, (void*)&FovUiStub3,
-                                (void*)&FovUiStub4, (void*)&FovUiStub5, (void*)&FovUiStub6};
 static bool g_uiHooked = false;
-static int g_force = 0;      // 0 auto (video page open), 1 forced on, -1 forced off
+static int g_force = 0;
 static std::atomic<bool> g_open{false};
-static int g_nativeRows = 8; // rows the game builds in Lst_Options (see header comment)
+static void* g_page = nullptr;
+static void* g_list = nullptr;
+static int g_fovItem = -1;
 
-// Called from the page's own event handlers (not the destructor).
-void FovUiOnPageEvent() {
-    if (!g_open.exchange(true)) {
-        g_fovSel = false;
-        g_sel = 0;
-        g_dragging = false;
-        g_clickHeld = false;
-        Log("fovui: video menu open (field of view row below option %d)", g_nativeRows - 1);
-    }
+static const uintptr_t kMainVtOff = 0x15D0764;
+static const uintptr_t kCbVtRva = 0x15D06A0;
+static const uintptr_t kCbPopulateRva = 0xBC0B50;
+static const uintptr_t kCbChosenRva = 0xBC1570;
+
+using AddItemFn = void*(__thiscall*)(void*, const wchar_t*, int);
+using SetItemFn = void(__cdecl*)(void*, int, const wchar_t*, const wchar_t*);
+using UpdateFn = int(__fastcall*)(void*, void*);
+using PopulateFn = int(__thiscall*)(void*, void*, void*, void*, void*, void*, void*);
+using ChosenFn = int(__thiscall*)(void*, void*, void*, int, int, void*);
+
+static int ListCount(void* list) {
+    if (!list) return -1;
+    __try {
+        uintptr_t begin = *reinterpret_cast<uintptr_t*>(static_cast<unsigned char*>(list) + 0x74);
+        uintptr_t end = *reinterpret_cast<uintptr_t*>(static_cast<unsigned char*>(list) + 0x78);
+        if (!begin || end < begin) return 0;
+        return (int)((end - begin) / 0x50);
+    } __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
-// Called from the page's deleting destructor.
-void FovUiOnPageDestroy() {
-    if (g_open.exchange(false)) {
-        g_fovSel = false;
-        g_dragging = false;
-        g_clickHeld = false;
-        Log("fovui: video menu closed");
-    }
+static int SelectedRow(void* list) {
+    if (!list) return -1;
+    __try { return (int)*reinterpret_cast<short*>(static_cast<unsigned char*>(list) + 0xAC); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return -1; }
 }
 
-// The stubs need plain C names; forward to the C++ functions above.
-extern "C" void FovUiEventThunk() { FovUiOnPageEvent(); }
-extern "C" void FovUiDestroyThunk() { FovUiOnPageDestroy(); }
+static void WriteFovValue() {
+    if (!g_list || g_fovItem < 0) return;
+    uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    auto set = reinterpret_cast<SetItemFn>(base + 0xBE9610);
+    wchar_t val[32];
+    swprintf_s(val, L"%d", FovCurrent());
+    set(g_list, g_fovItem, L"FIELD OF VIEW", val);
+}
+
+static void SyncFovItem(bool log) {
+    if (!g_list) return;
+    uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    int n = ListCount(g_list);
+    if (n == 9 && g_fovItem < 0) {
+        auto add = reinterpret_cast<AddItemFn>(base + 0xC5E0E0);
+        void* item = add(g_list, L"FIELD OF VIEW", 0);
+        g_fovItem = 9;
+        n = ListCount(g_list);
+        if (log) Log("fovui: native AddItem('FIELD OF VIEW') -> item=%p, list count=%d", item, n);
+    }
+    if (g_fovItem >= 0 && n > g_fovItem) WriteFovValue();
+    else if (n < 9 && n >= 0) g_fovItem = -1;
+}
+
+static void BindPage(void* page, const char* why, bool log) {
+    if (!page) return;
+    void* list = nullptr;
+    __try { list = *reinterpret_cast<void**>(static_cast<unsigned char*>(page) + 0x70); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { list = nullptr; }
+    if (list && (page != g_page || list != g_list)) {
+        g_page = page;
+        g_list = list;
+        g_fovItem = -1;
+        if (log) Log("fovui: page=%p list=%p count=%d (%s)", page, list, ListCount(list), why);
+        g_open.store(true);
+    }
+    if (list) SyncFovItem(log);
+}
+
+static UpdateFn oPageCreate = nullptr;
+static int __fastcall hPageCreate(void* self, void*) {
+    int r = oPageCreate ? oPageCreate(self, nullptr) : 0;
+    BindPage(self, "page create", true);
+    return r;
+}
+static UpdateFn oPageUpdate = nullptr;
+static int __fastcall hPageUpdate(void* self, void*) {
+    int r = oPageUpdate ? oPageUpdate(self, nullptr) : 0;
+    BindPage(self, "page update", true);
+    return r;
+}
+
+static PopulateFn oPopulate = nullptr;
+static ChosenFn oChosen = nullptr;
+static const int kFovMin = 70, kFovMax = 130, kFovStep = 10; // 7 choices, same list height as BRIGHTNESS (10 items)
+
+static int PopulateImpl(void* self, void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
+    int r = oPopulate ? oPopulate(self, a1, a2, a3, a4, a5, a6) : 0;
+    __try {
+        void* page = static_cast<unsigned char*>(self) - 0x60;
+        void* list = *reinterpret_cast<void**>(static_cast<unsigned char*>(page) + 0x70);
+        if (list && g_fovItem >= 0 && SelectedRow(list) == g_fovItem) {
+            void* popup = a2;
+            uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+            auto add = reinterpret_cast<AddItemFn>(base + 0xC5E0E0);
+            using SetSelFn = void(__thiscall*)(void*, int, int, int);
+            using RefreshFn = void(__thiscall*)(void*);
+            auto setSel = reinterpret_cast<SetSelFn>(base + 0xC56430);
+            auto refresh = reinterpret_cast<RefreshFn>(base + 0xC56E00);
+            int sel = 0, count = 0, cur = FovCurrent();
+            wchar_t buf[16];
+            for (int deg = kFovMin; deg <= kFovMax; deg += kFovStep) {
+                swprintf_s(buf, L"%d", deg);
+                add(popup, buf, g_fovItem); // tag = row id, exactly like the native rows
+                if (deg == cur) sel = count;
+                ++count;
+            }
+            setSel(popup, sel, 0, 0); // native arg order: C56430(list, index, 0, 0)
+            *reinterpret_cast<unsigned char*>(static_cast<unsigned char*>(popup) + 0xB8) |= 8;
+            *reinterpret_cast<unsigned char*>(static_cast<unsigned char*>(popup) + 0x10) = (unsigned char)count;
+            refresh(popup);
+            Log("fovui: popup filled with %d FOV choices (current %d, preselect %d)", count, cur, sel);
+            r = 1;
+        }
+    } __except (EXCEPTION_EXECUTE_HANDLER) { Log("fovui: PopulateImpl exception"); }
+    return r;
+}
+
+static int ChosenImpl(void* self, void* a1, void* a2, int chosen, int rowId, void* a5) {
+    if (g_fovItem >= 0 && rowId == g_fovItem) {
+        int deg = kFovMin + chosen * kFovStep;
+        if (chosen >= 0 && deg >= kFovMin && deg <= kFovMax) {
+            FovSet(deg, true);
+            Log("fovui: native chooser selected FOV %d", deg);
+        }
+        __try {
+            void* page = static_cast<unsigned char*>(self) - 0x60;
+            void*** vtp = reinterpret_cast<void***>(page);
+            UpdateFn upd = reinterpret_cast<UpdateFn>((*vtp)[8]);
+            if (upd) upd(page, nullptr);
+        } __except (EXCEPTION_EXECUTE_HANDLER) {}
+        return 1;
+    }
+    return oChosen ? oChosen(self, a1, a2, chosen, rowId, a5) : 0;
+}
+
+extern "C" int __cdecl FovPopulateC(void* self, void* a1, void* a2, void* a3, void* a4, void* a5, void* a6) {
+    return PopulateImpl(self, a1, a2, a3, a4, a5, a6);
+}
+extern "C" int __cdecl FovChosenC(void* self, void* a1, void* a2, int chosen, int rowId, void* a5) {
+    return ChosenImpl(self, a1, a2, chosen, rowId, a5);
+}
+__declspec(naked) void FovPopulateThunk() {
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm push dword ptr[esp + 0x18]
+    __asm push ecx
+    __asm call FovPopulateC
+    __asm add esp, 0x1c
+    __asm ret 0x18
+}
+__declspec(naked) void FovChosenThunk() {
+    __asm push dword ptr[esp + 0x14]
+    __asm push dword ptr[esp + 0x14]
+    __asm push dword ptr[esp + 0x14]
+    __asm push dword ptr[esp + 0x14]
+    __asm push dword ptr[esp + 0x14]
+    __asm push ecx
+    __asm call FovChosenC
+    __asm add esp, 0x18
+    __asm ret 0x14
+}
+
+
+// The page's fast-path "accept/Enter" handler (R6MagmaSettingsVideo, vtable 0x11ED0724 slot 3, RVA 0xBC08F0)
+// hard-codes the 9 native rows:  cmp eax,8 / ja return 0  -> row 9 is ignored before it reaches the
+// real chooser opener (RVA 0xBE94E0: builds the row rect and goes through the native popup machinery
+// 0xBA5040 -> 0xBA4D10 -> our populate/chosen hooks). We let the original run; when it declines row 9
+// we call the same native opener ourselves.
+static const uintptr_t kAcceptVtRva = 0x15D0724;
+static const uintptr_t kAcceptFnRva = 0xBC08F0;
+static const uintptr_t kChooserOpenRva = 0xBE94E0;
+static int(__thiscall* oAccept)(void*, void*) = nullptr;
+
+extern "C" int __cdecl FovAcceptC(void* self, void* a1) {
+    int r = oAccept ? oAccept(self, a1) : 0;
+    if (!r) {
+        __try {
+            void* list = *reinterpret_cast<void**>(static_cast<unsigned char*>(self) + 0x34);
+            int sel = list ? (int)*reinterpret_cast<short*>(static_cast<unsigned char*>(list) + 0xAC) : -1;
+            if (g_fovItem >= 0 && sel == g_fovItem) {
+                uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+                void* page = static_cast<unsigned char*>(self) - 0x3C;
+                using OpenFn = void(__thiscall*)(void*);
+                reinterpret_cast<OpenFn>(base + kChooserOpenRva)(page);
+                Log("fovui: native chooser opened for FIELD OF VIEW (row %d)", sel);
+                r = 1;
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { Log("fovui: accept hook exception"); }
+    }
+    return r;
+}
+__declspec(naked) void FovAcceptThunk() {
+    __asm push dword ptr[esp + 4]
+    __asm push ecx
+    __asm call FovAcceptC
+    __asm add esp, 8
+    __asm ret 4
+}
 
 void InstallFovUiHooks() {
     if (g_uiHooked) return;
+    {
+        wchar_t b[4] = {0};
+        if (GetEnvironmentVariableW(L"R6V2MOD_NOFOVUI", b, 4)) { Log("fovui: disabled by R6V2MOD_NOFOVUI"); return; }
+    }
     uintptr_t base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
-    void** vt = reinterpret_cast<void**>(base + kVideoVtRva);
     bool ok = true;
+    void** mvt = reinterpret_cast<void**>(base + kMainVtOff);
+    void** cvt = reinterpret_cast<void**>(base + kCbVtRva);
     __try {
-        for (int i = 0; i < 7; ++i) {
-            uintptr_t rva = reinterpret_cast<uintptr_t>(vt[i]) - base;
-            if (rva != kVideoVtExpected[i]) {
-                Log("fovui: video vtable[%d] = %p (rva %X), expected rva %X: not hooking", i, vt[i], (unsigned)rva,
-                    (unsigned)kVideoVtExpected[i]);
-                ok = false;
-            }
-        }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
-        ok = false;
-    }
-    if (!ok) return;
+        uintptr_t r5 = reinterpret_cast<uintptr_t>(mvt[5]) - base;
+        uintptr_t r8 = reinterpret_cast<uintptr_t>(mvt[8]) - base;
+        uintptr_t rp = reinterpret_cast<uintptr_t>(cvt[1]) - base;
+        uintptr_t rc = reinterpret_cast<uintptr_t>(cvt[2]) - base;
+        if (r5 != 0xBC20E0 || r8 != 0xBC17F0 || rp != kCbPopulateRva || rc != kCbChosenRva) ok = false;
+    } __except (EXCEPTION_EXECUTE_HANDLER) { ok = false; }
+    if (!ok) { Log("fovui: unexpected game build, native FOV row not installed"); return; }
     DWORD old;
-    if (!VirtualProtect(vt, 7 * sizeof(void*), PAGE_EXECUTE_READWRITE, &old)) return;
-    for (int i = 0; i < 7; ++i) {
-        g_fovVt[i] = vt[i];
-        vt[i] = kStubs[i];
+    if (!VirtualProtect(mvt, 0x30, PAGE_EXECUTE_READWRITE, &old)) return;
+    oPageCreate = reinterpret_cast<UpdateFn>(mvt[5]);
+    mvt[5] = reinterpret_cast<void*>(&hPageCreate);
+    oPageUpdate = reinterpret_cast<UpdateFn>(mvt[8]);
+    mvt[8] = reinterpret_cast<void*>(&hPageUpdate);
+    VirtualProtect(mvt, 0x30, old, &old);
+    if (!VirtualProtect(cvt, 0x20, PAGE_EXECUTE_READWRITE, &old)) return;
+    oPopulate = reinterpret_cast<PopulateFn>(cvt[1]);
+    cvt[1] = reinterpret_cast<void*>(&FovPopulateThunk);
+    oChosen = reinterpret_cast<ChosenFn>(cvt[2]);
+    cvt[2] = reinterpret_cast<void*>(&FovChosenThunk);
+    VirtualProtect(cvt, 0x20, old, &old);
+    {
+        void** avt = reinterpret_cast<void**>(base + kAcceptVtRva);
+        __try {
+            uintptr_t r3 = reinterpret_cast<uintptr_t>(avt[3]) - base;
+            if (r3 == kAcceptFnRva) {
+                DWORD oa;
+                if (VirtualProtect(avt, 0x20, PAGE_EXECUTE_READWRITE, &oa)) {
+                    oAccept = reinterpret_cast<int(__thiscall*)(void*, void*)>(avt[3]);
+                    avt[3] = reinterpret_cast<void*>(&FovAcceptThunk);
+                    VirtualProtect(avt, 0x20, oa, &oa);
+                    Log("fovui: accept hook installed (row 9 chooser)");
+                }
+            } else {
+                Log("fovui: accept vtable[3] = %X (expected %X), not hooking", (unsigned)r3, (unsigned)kAcceptFnRva);
+            }
+        } __except (EXCEPTION_EXECUTE_HANDLER) { Log("fovui: accept vtable hook exception"); }
     }
-    VirtualProtect(vt, 7 * sizeof(void*), old, &old);
     g_uiHooked = true;
-    Log("fovui: video page vtable hooked at %p (7 entries; destructor + 5 event handlers)", vt);
+    Log("fovui: native FOV row hooks installed (page create/update + chooser populate/chosen)");
 }
 
 void FovUiSetForce(int mode) { g_force = mode; Log("fovui: force %d", mode); }
-
-bool FovUiActive() {
-    if (g_force == 1) return true;
-    if (g_force == -1) return false;
-    return g_open.load();
-}
-
-// ---------------------------------------------------------------- layout ----
-// The engine draws the Magma page in a 640x480 design space scaled to the client height and
-// centred horizontally (measured on the main menu at 1280x720: 1 design unit = 1.5 px,
-// x offset 160). The item list starts at (8, 90); every row is 20 high with 2 spacing.
-// Row 8 (our FOV row) is therefore at design y = 90 + 8*22 = 266.
-struct Geo {
-    float s, ox;            // design -> client: x = ox + dx*s, y = dy*s
-    float rx, ry, rw, rh;   // FOV row, item area coords (design)
-    float tx, tw, ty, th;   // slider track inside the row (design, relative to row x)
-    float vx, vw;           // value text rect (design, relative to row x)
-};
-
-static Geo MakeGeo(int W, int H) {
-    Geo g{};
-    g.s = H / 480.0f;
-    g.ox = (W - 640.0f * g.s) * 0.5f;
-    g.rx = 8;
-    g.ry = 90 + g_nativeRows * 22.0f;
-    g.rw = 620;
-    g.rh = 20;
-    // Slider spans the value column of the B_Settings item area (x 317..624) on the bottom
-    // of the row; the value text sits in the top part, right aligned.
-    g.tx = 317;
-    g.tw = 307;
-    g.ty = 15.5f;
-    g.th = 2.5f;
-    g.vx = 430;
-    g.vw = 194; // 430..624, right aligned
-    return g;
-}
-
-// Row under a client point: 0..7 native rows, 8 = FOV row, -1 = none.
-int FovUiHitRow(int x, int y, int cw, int ch) {
-    if (cw <= 0 || ch <= 0) return -1;
-    Geo g = MakeGeo(cw, ch);
-    float dx = (x - g.ox) / g.s, dy = y / g.s;
-    if (dx < g.rx || dx > g.rx + g.rw) return -1;
-    for (int i = 0; i < g_nativeRows; ++i) {
-        float ry = 90 + i * 22.0f;
-        if (dy >= ry && dy < ry + 20.0f) return i;
-    }
-    if (dy >= g.ry && dy < g.ry + g.rh) return g_nativeRows;
-    return -1;
-}
-
-static bool InValueColumn(int x, int cw, int ch) {
-    Geo g = MakeGeo(cw, ch);
-    float dx = (x - g.ox) / g.s;
-    return dx >= g.rx + g.tx - 4 && dx <= g.rx + g.rw;
-}
-
-// ---------------------------------------------------------------- drawing ----
-static ID3DXFontMin* g_font = nullptr;
-static int g_fontH = 0;
-static bool g_fontInit = false, g_fontFile = false;
-
-static bool LoadMenuFont() {
-    if (g_fontInit) return g_fontFile;
-    g_fontInit = true;
-    const wchar_t* rel = L"KellerGame\\Content\\Menus\\Fonts\\R6_TXT.ttf";
-    std::vector<unsigned char> buf;
-    bool ok = false;
-    if (VfsActive()) {
-        std::wstring full = g.installRoot + rel;
-        HANDLE h = nullptr;
-        if (VfsTryOpen(full.c_str(), GENERIC_READ, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, &h) && h) {
-            uint64_t sz = 0;
-            if (VfsSize(h, &sz) && sz > 0 && sz < 4 * 1024 * 1024) {
-                buf.resize((size_t)sz);
-                DWORD got = 0;
-                ok = VfsRead(h, buf.data(), (DWORD)sz, &got) && got == sz;
-            }
-            VfsClose(h);
-        }
-    } else if (!g.installRoot.empty()) {
-        std::wstring full = g.installRoot + rel;
-        HANDLE h = CreateFileW(full.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
-                               0, nullptr);
-        if (h != INVALID_HANDLE_VALUE) {
-            DWORD sz = GetFileSize(h, nullptr);
-            if (sz > 0 && sz < 4 * 1024 * 1024) {
-                buf.resize(sz);
-                DWORD got = 0;
-                ok = ReadFile(h, buf.data(), sz, &got, nullptr) && got == sz;
-            }
-            CloseHandle(h);
-        }
-    }
-    if (ok) {
-        DWORD n = 0;
-        HANDLE r = AddFontMemResourceEx(buf.data(), (DWORD)buf.size(), nullptr, &n);
-        g_fontFile = r != nullptr && n > 0;
-    }
-    Log("fovui: menu font R6_TXT %s", g_fontFile ? "loaded (R6_TXT.ttf)" : "not available, using Bahnschrift");
-    return g_fontFile;
-}
-
-struct V { float x, y, z, rhw; D3DCOLOR c; };
-static void Rect(IDirect3DDevice9* d, float x, float y, float w, float h, D3DCOLOR c) {
-    V v[4] = {{x, y, 0, 1, c}, {x + w, y, 0, 1, c}, {x, y + h, 0, 1, c}, {x + w, y + h, 0, 1, c}};
-    d->DrawPrimitiveUP(D3DPT_TRIANGLESTRIP, 2, v, sizeof(V));
-}
-static void Text(ID3DXFontMin* f, const std::wstring& s, int x, int y, int w, int h, DWORD fmt, D3DCOLOR c) {
-    if (!f) return;
-    RECT r{x, y, x + w, y + h};
-    f->DrawTextW(nullptr, s.c_str(), -1, &r, fmt | DT_NOCLIP, c);
-}
-static void Fonts(IDirect3DDevice9* dev, int bbH) {
-    int h = bbH > 0 ? bbH : 1080;
-    if (g_font && g_fontH == h) return;
-    if (g_font) { g_font->Release(); g_font = nullptr; }
-    g_fontH = h;
-    bool menuFont = LoadMenuFont();
-    int px = (int)(h * 26.0 / 1080.0 + 0.5);
-    if (px < 10) px = 10;
-    if (menuFont) g_font = CreateD3DXFont(dev, px, FW_NORMAL, L"R6_TXT");
-    if (!g_font) g_font = CreateD3DXFont(dev, px, FW_SEMIBOLD, L"Bahnschrift");
-    if (!g_font) g_font = CreateD3DXFont(dev, px, FW_BOLD, L"Arial");
-}
-
-void FovUiDevLost() { if (g_font) g_font->OnLostDevice(); }
-void FovUiDevReset() { if (g_font) g_font->OnResetDevice(); }
-
-static void SetStates(IDirect3DDevice9* d, int bbW, int bbH) {
-    D3DVIEWPORT9 vp{0, 0, (DWORD)bbW, (DWORD)bbH, 0, 1};
-    d->SetViewport(&vp);
-    d->SetPixelShader(nullptr);
-    d->SetVertexShader(nullptr);
-    d->SetFVF(D3DFVF_XYZRHW | D3DFVF_DIFFUSE);
-    d->SetTexture(0, nullptr);
-    d->SetRenderState(D3DRS_ZENABLE, FALSE);
-    d->SetRenderState(D3DRS_ZWRITEENABLE, FALSE);
-    d->SetRenderState(D3DRS_ALPHATESTENABLE, FALSE);
-    d->SetRenderState(D3DRS_ALPHABLENDENABLE, TRUE);
-    d->SetRenderState(D3DRS_SRCBLEND, D3DBLEND_SRCALPHA);
-    d->SetRenderState(D3DRS_DESTBLEND, D3DBLEND_INVSRCALPHA);
-    d->SetRenderState(D3DRS_BLENDOP, D3DBLENDOP_ADD);
-    d->SetRenderState(D3DRS_CULLMODE, D3DCULL_NONE);
-    d->SetRenderState(D3DRS_LIGHTING, FALSE);
-    d->SetRenderState(D3DRS_FOGENABLE, FALSE);
-    d->SetRenderState(D3DRS_STENCILENABLE, FALSE);
-    d->SetRenderState(D3DRS_SCISSORTESTENABLE, FALSE);
-    d->SetRenderState(D3DRS_SRGBWRITEENABLE, FALSE);
-    d->SetRenderState(D3DRS_COLORWRITEENABLE, 0xF);
-    d->SetRenderState(D3DRS_SEPARATEALPHABLENDENABLE, FALSE);
-    d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_SELECTARG1);
-    d->SetTextureStageState(0, D3DTSS_COLORARG1, D3DTA_DIFFUSE);
-    d->SetTextureStageState(0, D3DTSS_ALPHAOP, D3DTOP_SELECTARG1);
-    d->SetTextureStageState(0, D3DTSS_ALPHAARG1, D3DTA_DIFFUSE);
-    d->SetTextureStageState(1, D3DTSS_COLOROP, D3DTOP_DISABLE);
-}
-
-static const D3DCOLOR kText = D3DCOLOR_ARGB(255, 222, 222, 216);
-static const D3DCOLOR kSel = D3DCOLOR_ARGB(255, 255, 255, 255);
-static const D3DCOLOR kTrack = D3DCOLOR_ARGB(255, 78, 78, 74);
-static const D3DCOLOR kAccent = D3DCOLOR_ARGB(255, 190, 40, 32);
-
-void FovUiDraw(void* d3dDevice, int bbW, int bbH) {
-    if (!d3dDevice || bbW <= 0 || bbH <= 0) return;
-    if (!FovUiActive()) return;
-    if (NetUiOpen()) return;
-    IDirect3DDevice9* d = static_cast<IDirect3DDevice9*>(d3dDevice);
-    Fonts(d, bbH);
-    if (!g_font) return;
-    IDirect3DStateBlock9* sb = nullptr;
-    bool haveSb = SUCCEEDED(d->CreateStateBlock(D3DSBT_ALL, &sb)) && sb;
-    IDirect3DSurface9 *rt = nullptr, *bb = nullptr;
-    d->GetRenderTarget(0, &rt);
-    if (SUCCEEDED(d->GetBackBuffer(0, 0, D3DBACKBUFFER_TYPE_MONO, &bb)) && bb) d->SetRenderTarget(0, bb);
-    if (SUCCEEDED(d->BeginScene())) {
-        SetStates(d, bbW, bbH);
-        Geo g = MakeGeo(bbW, bbH);
-        float s = g.s, ox = g.ox;
-        auto X = [&](float dx) { return ox + dx * s; };
-        auto Y = [&](float dy) { return dy * s; };
-        float rx = X(g.rx), ry = Y(g.ry), rw = g.rw * s, rh = g.rh * s;
-        bool sel = g_fovSel;
-        int fov = FovCurrent();
-        float t = (fov - 70) / 60.0f;
-        if (t < 0) t = 0;
-        if (t > 1) t = 1;
-        // Selected: the native rows show the red marker bar at the right edge of the item area
-        // (R_HighlightBar: x 623..627, full row height).
-        if (sel) Rect(d, rx + 623 * s, ry, 4 * s, rh, kAccent);
-        // Label, in the left column of B_Settings (rect x 7..299, y 2..18).
-        Text(g_font, L"FIELD OF VIEW", (int)X(g.rx + 7), (int)Y(g.ry + 1), (int)(292 * s), (int)(rh),
-             DT_LEFT | DT_VCENTER | DT_SINGLELINE, sel ? kSel : kText);
-        // Value text, right aligned in the value column, above the slider track.
-        wchar_t val[32];
-        swprintf_s(val, L"%d", fov);
-        Text(g_font, val, (int)X(g.rx + g.vx), (int)Y(g.ry), (int)(g.vw * s), (int)(rh - 5 * s),
-             DT_RIGHT | DT_VCENTER | DT_SINGLELINE, sel ? kSel : kText);
-        // Slider track along the bottom of the value column (x 317..624).
-        float tx = X(g.rx + g.tx), tw = g.tw * s, ty = Y(g.ry + g.ty), th = g.th * s;
-        Rect(d, tx, ty, tw, th, kTrack);
-        Rect(d, tx, ty, tw * t, th, kAccent);
-        float kx = tx + tw * t;
-        float kw = 3.0f * s, kh = 7.0f * s;
-        Rect(d, kx - kw * 0.5f, ty + th * 0.5f - kh * 0.5f, kw, kh, sel ? kSel : kText);
-        d->EndScene();
-    }
-    if (rt) { d->SetRenderTarget(0, rt); rt->Release(); }
-    if (bb) bb->Release();
-    if (haveSb) { sb->Apply(); sb->Release(); }
-}
-
-// ---------------------------------------------------------------- input ----
-// Called by the central window hook (wndhook.cpp) before the game's own procedure. Returns true
-// when the message is consumed (the game never sees it).
-static bool g_swallowUp[256] = {false};
-
-static void SetFromX(int x, int cw, int ch, bool save) {
-    Geo g = MakeGeo(cw, ch);
-    float dx = (x - g.ox) / g.s;
-    float t = (dx - (g.rx + g.tx)) / g.tw;
-    if (t < 0) t = 0;
-    if (t > 1) t = 1;
-    int deg = 70 + (int)(t * 60.0f + 0.5f);
-    FovSet(deg, save);
-}
-
-bool FovUiWndProc(HWND h, UINT m, WPARAM w, LPARAM l) {
-    if (g_force == -1 || NetUiOpen()) return false;
-    if (!FovUiActive()) {
-        if (g_dragging) {
-            g_dragging = false;
-            if (GetCapture() == h) ReleaseCapture();
-        }
-        return false;
-    }
-    bool save = !g.test;
-    if (m == WM_KEYDOWN || m == WM_SYSKEYDOWN) {
-        int vk = (int)w;
-        bool repeat = (l & 0x40000000) != 0;
-        if (vk == VK_LEFT || vk == VK_RIGHT) {
-            if (g_fovSel) {
-                if (!repeat) {
-                    int step = (GetKeyState(VK_SHIFT) & 0x8000) ? 5 : 1;
-                    FovSet(FovCurrent() + (vk == VK_RIGHT ? step : -step), save);
-                    Log("fovui: key %s -> %d deg", vk == VK_RIGHT ? "right" : "left", FovCurrent());
-                }
-                g_swallowUp[vk & 0xFF] = true;
-                return true;
-            }
-            return false;
-        }
-        if (vk == VK_UP || vk == VK_DOWN) {
-            if (g_fovSel) {
-                g_swallowUp[vk & 0xFF] = true;
-                if (vk == VK_UP) {
-                    g_fovSel = false;
-                    g_sel = g_nativeRows - 1; // the row right above the FOV row
-                    Log("fovui: row %d selected (above field of view)", g_sel);
-                }
-                // Down on the last row stays on the FOV row.
-                return true;
-            }
-            if (vk == VK_DOWN && g_sel == g_nativeRows - 1) {
-                g_fovSel = true;
-                g_swallowUp[vk & 0xFF] = true; // the native list must not wrap to row 0
-                Log("fovui: field of view row selected");
-                return true;
-            }
-            if (vk == VK_DOWN) g_sel = (g_sel + 1) % g_nativeRows;
-            else g_sel = (g_sel + g_nativeRows - 1) % g_nativeRows;
-            return false;
-        }
-        if (vk == 'R' && g_fovSel) {
-            FovSet(90, save);
-            Log("fovui: reset -> 90 deg");
-            return true;
-        }
-        return false;
-    }
-    if (m == WM_KEYUP || m == WM_SYSKEYUP) {
-        int vk = (int)w & 0xFF;
-        if (g_swallowUp[vk]) {
-            g_swallowUp[vk] = false;
-            return true;
-        }
-        return false;
-    }
-    if (m == WM_CAPTURECHANGED) {
-        if (g_ownRelease) {
-            g_ownRelease = false;
-            return true;
-        }
-        if (g_dragging) {
-            g_dragging = false;
-            Log("fovui: slider drag cancelled (capture lost) -> %d deg", FovCurrent());
-        }
-        return false;
-    }
-    if (m == WM_LBUTTONDOWN) {
-        RECT rc;
-        GetClientRect(h, &rc);
-        int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
-        if (cw <= 0 || ch <= 0) return false;
-        int x = (short)LOWORD(l), y = (short)HIWORD(l);
-        int row = FovUiHitRow(x, y, cw, ch);
-        if (row == g_nativeRows) {
-            g_fovSel = true;
-            g_clickHeld = true;
-            if (InValueColumn(x, cw, ch)) {
-                g_dragging = true;
-                SetCapture(h);
-                SetFromX(x, cw, ch, save);
-                Log("fovui: slider click x=%d -> %d deg", x, FovCurrent());
-            } else {
-                Log("fovui: field of view row clicked -> selected");
-            }
-            return true;
-        }
-        if (row >= 0) {
-            // Click on a native option row: the game selects it, keep our mirror in sync.
-            g_sel = row;
-            g_fovSel = false;
-        }
-        return false;
-    }
-    if (m == WM_MOUSEMOVE) {
-        // No hover behaviour at all: only an active drag consumes mouse movement.
-        if (!g_dragging) return false;
-        RECT rc;
-        GetClientRect(h, &rc);
-        int cw = rc.right - rc.left, ch = rc.bottom - rc.top;
-        if (cw <= 0 || ch <= 0) return true;
-        SetFromX((short)LOWORD(l), cw, ch, save);
-        return true;
-    }
-    if (m == WM_LBUTTONUP) {
-        if (!g_dragging && !g_clickHeld) return false;
-        bool wasDrag = g_dragging;
-        g_dragging = false;
-        g_clickHeld = false;
-        if (wasDrag && GetCapture() == h) {
-            g_ownRelease = true;
-            ReleaseCapture();
-            g_ownRelease = false;
-        }
-        if (wasDrag) Log("fovui: slider release -> %d deg", FovCurrent());
-        return true;
-    }
-    return false;
-}
-
-// Called from Present (before NetUiDraw) so the handler is registered as soon as the window exists.
-void FovUiFrame() {
-    if (g_force == -1) return;
-    WndHookAdd(FovUiWndProc);
-    WndHookInstall();
-}
+bool FovUiActive() { if (g_force == 1) return true; if (g_force == -1) return false; return g_open.load(); }
+void FovUiDraw(void*, int, int) {}
+void FovUiDevLost() {}
+void FovUiDevReset() {}
+bool FovUiWndProc(HWND, UINT, WPARAM, LPARAM) { return false; }
+void FovUiFrame() { WndHookInstall(); }
 
 } // namespace r6v2

@@ -76,6 +76,7 @@ void InstallFovHooks();
 int FovCurrent();
 float FovVerticalDegrees();
 void FovSet(int deg, bool save);
+void FovSelfTest();
 // fovui.cpp (FOV control in the game's video menu)
 void InstallFovUiHooks();
 void FovUiFrame();
