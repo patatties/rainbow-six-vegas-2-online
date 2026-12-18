@@ -58,12 +58,15 @@ Settings LoadSettings() {
     s.fpsCap = ReadInt(f, L"display", L"fps_cap", s.fpsCap);
     s.vsync = ReadInt(f, L"display", L"vsync", s.vsync) != 0;
     s.horPlus = ReadInt(f, L"display", L"hor_plus", s.horPlus) != 0;
+    s.fov = ReadInt(f, L"display", L"fov", s.fov);
     s.hud16x9 = ReadInt(f, L"display", L"hud_16x9", s.hud16x9) != 0;
     s.showVersion = ReadInt(f, L"display", L"show_version", s.showVersion) != 0;
     s.mouseFix = ReadInt(f, L"input", L"mouse_fix", s.mouseFix) != 0;
     if (s.width < 640) s.width = 640;
     if (s.height < 360) s.height = 360;
     if (s.fpsCap < 0) s.fpsCap = 0;
+    if (s.fov < 70) s.fov = 70;
+    if (s.fov > 130) s.fov = 130;
     return s;
 }
 
@@ -79,6 +82,7 @@ bool SaveSettings(const Settings& s) {
     ok &= wi(L"fps_cap", s.fpsCap);
     ok &= wi(L"vsync", s.vsync);
     ok &= wi(L"hor_plus", s.horPlus);
+    ok &= wi(L"fov", s.fov);
     ok &= wi(L"hud_16x9", s.hud16x9);
     ok &= wi(L"show_version", s.showVersion);
     ok &= WritePrivateProfileStringW(L"input", L"mouse_fix", s.mouseFix ? L"1" : L"0", f.c_str()) != 0;

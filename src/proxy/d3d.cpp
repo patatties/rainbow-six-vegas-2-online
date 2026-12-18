@@ -365,6 +365,8 @@ static void BeforePresent(IDirect3DDevice9* dev) {
     BurstOnPresent(dev);
     DrawOverlay(dev);
     NetUiDraw(dev, g_bbW, g_bbH);
+    FovUiFrame();
+    FovUiDraw(dev, g_bbW, g_bbH);
     MaybeScreenshot(dev);
     char tag[64];
     if (DevTakeShotRequest(tag, sizeof tag)) {
@@ -415,9 +417,22 @@ static void LogPP(const char* what, const D3DPRESENT_PARAMETERS* pp) {
         pp->AutoDepthStencilFormat, pp->Flags, pp->FullScreen_RefreshRateInHz, pp->PresentationInterval);
 }
 
-static void FixPP(D3DPRESENT_PARAMETERS* pp) {
+static void FixPP(D3DPRESENT_PARAMETERS* pp, bool allowAdopt = false) {
     bool fullscreen = g.cfg.mode == WindowMode::Fullscreen && !g.test;
     if (g.forceSize) {
+        UINT rw = pp->BackBufferWidth, rh = pp->BackBufferHeight;
+        // A resolution chosen in the game's video menu arrives as a new Reset (or a new device) with
+        // the game's own size. Adopt it, remember it in r6v2mod.ini and let the launcher write it
+        // into the game's ini on the next start. At startup the launcher already wrote our size, so
+        // a different request there is ignored.
+        if (allowAdopt && rw >= 640 && rh >= 360 && rw <= 8192 && rh <= 8192 &&
+            (rw != (UINT)g.cfg.width || rh != (UINT)g.cfg.height)) {
+            Log("resolution: game requested %ux%u (was %dx%d): adopting%s", rw, rh, g.cfg.width, g.cfg.height,
+                g.test ? " (test mode, not saved)" : " and saving");
+            g.cfg.width = (int)rw;
+            g.cfg.height = (int)rh;
+            if (!g.test) SaveSettings(g.cfg);
+        }
         pp->BackBufferWidth = g.cfg.width;
         pp->BackBufferHeight = g.cfg.height;
     }
@@ -438,13 +453,15 @@ static HRESULT STDMETHODCALLTYPE hReset(IDirect3DDevice9* d, D3DPRESENT_PARAMETE
     if (t_inReset) return fReset(d, pp);
     struct G { G() { t_inReset = true; } ~G() { t_inReset = false; } } guard;
     LogPP("Reset(game)", pp);
-    FixPP(pp);
+    FixPP(pp, true);
     LogPP("Reset(mod)", pp);
     if (g_font) g_font->OnLostDevice();
     NetUiDevLost();
+    FovUiDevLost();
     HRESULT hr = oReset(d, pp);
     if (g_font) g_font->OnResetDevice();
     NetUiDevReset();
+    FovUiDevReset();
     Log("Reset -> %08X", hr);
     if (SUCCEEDED(hr)) PlaceMainWindow(g.mainWnd, pp->BackBufferWidth, pp->BackBufferHeight);
     return hr;
@@ -512,7 +529,7 @@ static HRESULT STDMETHODCALLTYPE hCreateDevice(IDirect3D9* d3d, UINT adapter, D3
         pp->Windowed = FALSE;
     }
     LogPP("CreateDevice(game)", pp);
-    FixPP(pp);
+    FixPP(pp, g_deviceSeen);
     LogPP("CreateDevice(mod)", pp);
     HRESULT hr = oCreateDevice(d3d, adapter, type, focus, flags, pp, out);
     Log("CreateDevice adapter=%u type=%d focus=%p flags=%X -> %08X", adapter, type, focus, flags, hr);
@@ -550,12 +567,67 @@ static HRESULT STDMETHODCALLTYPE hGetAdapterDisplayMode(IDirect3D9* d3d, UINT ad
     return hr;
 }
 
+// ------------------------------------------------------------ display modes ----
+// The video menu builds its resolution list from Direct3D's adapter modes. Monitors often do not
+// report ultrawide modes (or the game filters them out), so we add the common 21:9/32:9 modes and
+// the current desktop mode to the list. The game only uses width/height; refresh is 60.
+using GetAdapterModeCount_t = UINT(STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DFORMAT);
+using EnumAdapterModes_t = HRESULT(STDMETHODCALLTYPE*)(IDirect3D9*, UINT, D3DFORMAT, UINT, D3DDISPLAYMODE*);
+static GetAdapterModeCount_t oGetAdapterModeCount = nullptr;
+static EnumAdapterModes_t oEnumAdapterModes = nullptr;
+static UINT g_modeAdapter = 0xFFFFFFFF;
+static D3DFORMAT g_modeFormat = D3DFMT_UNKNOWN;
+static std::vector<D3DDISPLAYMODE> g_modes;
+
+static void BuildModes(IDirect3D9* d3d, UINT adapter, D3DFORMAT format) {
+    g_modes.clear();
+    UINT real = 0;
+    if (oGetAdapterModeCount) real = oGetAdapterModeCount(d3d, adapter, format);
+    for (UINT i = 0; i < real; ++i) {
+        D3DDISPLAYMODE m{};
+        if (oEnumAdapterModes && SUCCEEDED(oEnumAdapterModes(d3d, adapter, format, i, &m))) g_modes.push_back(m);
+    }
+    auto add = [&](UINT w, UINT h) {
+        if (w < 640 || h < 360 || w > 8192 || h > 8192) return;
+        for (const auto& m : g_modes) if (m.Width == w && m.Height == h) return;
+        D3DDISPLAYMODE m{};
+        m.Width = w; m.Height = h; m.RefreshRate = 60; m.Format = format;
+        g_modes.push_back(m);
+    };
+    add(2560, 1080); add(3440, 1440); add(3840, 1080); add(5120, 1440); add(2560, 1440);
+    D3DDISPLAYMODE desk{};
+    if (oGetAdapterDisplayMode && SUCCEEDED(oGetAdapterDisplayMode(d3d, adapter, &desk))) add(desk.Width, desk.Height);
+    if (g.fakeDeskW > 0) add((UINT)g.fakeDeskW, (UINT)g.fakeDeskH);
+    g_modeAdapter = adapter;
+    g_modeFormat = format;
+    Log("modes: adapter %u format %d: %u real modes + ultrawide/desktop extras -> %u total", adapter, (int)format, real,
+        (unsigned)g_modes.size());
+}
+
+static UINT STDMETHODCALLTYPE hGetAdapterModeCount(IDirect3D9* d3d, UINT adapter, D3DFORMAT format) {
+    if (!oGetAdapterModeCount || adapter != 0) return oGetAdapterModeCount ? oGetAdapterModeCount(d3d, adapter, format) : 0;
+    if (g_modeAdapter != adapter || g_modeFormat != format) BuildModes(d3d, adapter, format);
+    return (UINT)g_modes.size();
+}
+
+static HRESULT STDMETHODCALLTYPE hEnumAdapterModes(IDirect3D9* d3d, UINT adapter, D3DFORMAT format, UINT mode,
+                                                   D3DDISPLAYMODE* out) {
+    if (!oEnumAdapterModes) return D3DERR_INVALIDCALL;
+    if (adapter != 0 || !out) return oEnumAdapterModes(d3d, adapter, format, mode, out);
+    if (g_modeAdapter != adapter || g_modeFormat != format) BuildModes(d3d, adapter, format);
+    if (mode >= g_modes.size()) return D3DERR_INVALIDCALL;
+    *out = g_modes[mode];
+    return D3D_OK;
+}
+
 static IDirect3D9* WINAPI hDirect3DCreate9(UINT sdk) {
     IDirect3D9* d3d = oDirect3DCreate9(sdk);
     Log("Direct3DCreate9(%u) -> %p", sdk, d3d);
     if (d3d) {
         void** vt = *reinterpret_cast<void***>(d3d);
         PatchVtbl(vt, 16, reinterpret_cast<void*>(hCreateDevice), reinterpret_cast<void**>(&oCreateDevice));
+        PatchVtbl(vt, 6, reinterpret_cast<void*>(hGetAdapterModeCount), reinterpret_cast<void**>(&oGetAdapterModeCount));
+        PatchVtbl(vt, 7, reinterpret_cast<void*>(hEnumAdapterModes), reinterpret_cast<void**>(&oEnumAdapterModes));
         if (g.fakeDeskW > 0) PatchVtbl(vt, 8, reinterpret_cast<void*>(hGetAdapterDisplayMode), reinterpret_cast<void**>(&oGetAdapterDisplayMode));
     }
     return d3d;
@@ -574,6 +646,9 @@ void D3DLateAttach() {
     if (!d3d) { Log("late attach: Direct3DCreate9 failed"); return; }
     void** vt = *reinterpret_cast<void***>(d3d);
     if (!oCreateDevice) PatchVtbl(vt, 16, reinterpret_cast<void*>(hCreateDevice), reinterpret_cast<void**>(&oCreateDevice));
+    if (!oGetAdapterModeCount) PatchVtbl(vt, 6, reinterpret_cast<void*>(hGetAdapterModeCount), reinterpret_cast<void**>(&oGetAdapterModeCount));
+    if (!oEnumAdapterModes) PatchVtbl(vt, 7, reinterpret_cast<void*>(hEnumAdapterModes), reinterpret_cast<void**>(&oEnumAdapterModes));
+    if (g.fakeDeskW > 0 && !oGetAdapterDisplayMode) PatchVtbl(vt, 8, reinterpret_cast<void*>(hGetAdapterDisplayMode), reinterpret_cast<void**>(&oGetAdapterDisplayMode));
     HWND w = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW, L"STATIC", L"r6v2mod-probe", WS_POPUP, 0, 0, 8, 8,
                              nullptr, nullptr, nullptr, nullptr);
     D3DPRESENT_PARAMETERS pp{};

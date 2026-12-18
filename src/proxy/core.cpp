@@ -414,7 +414,7 @@ void ModInit(bool injected) {
     g.shotAt = Opt(L"R6V2MOD_SHOTAT");
     g.forceSize = !OptFlag(L"R6V2MOD_NOFORCESIZE");
 
-    LogW(L"settings: %dx%d mode=%s fps_cap=%d vsync=%d hor_plus=%d hud_16x9=%d show_version=%d | test=%d park=%d mute=%d "
+    LogW(L"settings: %dx%d mode=%s fps_cap=%d vsync=%d hor_plus=%d fov=%d hud_16x9=%d show_version=%d | test=%d park=%d mute=%d "
          L"no_input_capture=%d fake_focus=%d",
          g.cfg.width, g.cfg.height, ModeName(g.cfg.mode), g.cfg.fpsCap, g.cfg.vsync, g.cfg.horPlus, g.cfg.hud16x9,
          g.cfg.showVersion, g.test, g.park, g.mute, g.noInputCapture, g.fakeFocus);
@@ -470,6 +470,8 @@ void ModInit(bool injected) {
     InstallNetHooks();
     if (OptFlag(L"R6V2MOD_REGTEST")) RegistrySelfTest();
     InstallD3DHooks();
+    InstallFovHooks();
+    InstallFovUiHooks();
     if (injected) {
         void* prev = PatchIat(GetModuleHandleW(nullptr), "DINPUT8.dll", "DirectInput8Create",
                               reinterpret_cast<void*>(hDirectInput8Create));

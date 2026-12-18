@@ -39,6 +39,7 @@ struct DiEvent { BYTE dik; bool down; DWORD time; DWORD seq; };
 static std::deque<DiEvent> g_events;
 static DWORD g_seq = 1;
 static bool g_mouseDown[3];
+static ULONGLONG g_mouseUpAt[3] = {0,0,0};
 static volatile LONG g_lookX = 0, g_lookY = 0;   // pending scripted mouse movement ("look dx dy")
 static volatile LONG g_mouseUsedState = 0, g_mouseUsedData = 0;
 static bool g_inputInit = false;
@@ -115,6 +116,7 @@ static void InputTick() {
         if (g_ups[i].at <= now) { Press(g_ups[i].dik, g_ups[i].vk, false, g_ups[i].chan); g_ups.erase(g_ups.begin() + i); }
         else ++i;
     }
+    for (int b = 0; b < 3; ++b) if (g_mouseDown[b] && g_mouseUpAt[b] && now >= g_mouseUpAt[b]) { g_mouseDown[b] = false; g_mouseUpAt[b] = 0; if (b == 0) { g_vkDown[VK_LBUTTON] = 0; if (g.mainWnd) PostMessageW(g.mainWnd, WM_LBUTTONUP, 0, 0); } }
     LeaveCriticalSection(&g_inCs);
 }
 
@@ -195,6 +197,27 @@ static HRESULT STDMETHODCALLTYPE hGetDeviceData(IUnknown* dev, DWORD cbObj, void
         LeaveCriticalSection(&g_inCs);
     }
     if (kind == DevMouse && rg && cap >= 1) {
+        // Scripted mouse buttons ("mclick"): DirectInput buffered button events.
+        static bool lastBtn[3] = {false, false, false};
+        static struct { BYTE ofs; DWORD val; } btnQ[8];
+        static int btnN = 0;
+        for (int b = 0; b < 3; ++b) {
+            bool cur = g_mouseDown[b];
+            if (cur != lastBtn[b]) {
+                lastBtn[b] = cur;
+                if (btnN < 8) { btnQ[btnN].ofs = (BYTE)(12 + b); btnQ[btnN].val = cur ? 0x80 : 0; ++btnN; }
+            }
+        }
+        if (btnN > 0) {
+            BYTE* p = static_cast<BYTE*>(rg);
+            memset(p, 0, cbObj);
+            DWORD* d = reinterpret_cast<DWORD*>(p);
+            d[0] = btnQ[0].ofs; d[1] = btnQ[0].val; d[2] = GetTickCount(); d[3] = g_seq++;
+            for (int i = 1; i < btnN; ++i) btnQ[i - 1] = btnQ[i];
+            --btnN;
+            *inout = 1;
+            return S_OK;
+        }
         // The viewport reads one element per call (dwInOut = 1) and loops until none is left, so the
         // X and Y movement of a frame are handed out one per call.
         if (!g_mouseUsedData) { g_mouseUsedData = 1; Log("test input: the game reads buffered mouse data (GetDeviceData)"); }
@@ -415,6 +438,28 @@ static void Exec(const std::string& line) {
         PostMessageW(g.mainWnd, WM_MOUSEMOVE, 0, lp);
         PostMessageW(g.mainWnd, WM_LBUTTONDOWN, MK_LBUTTON, lp);
         PostMessageW(g.mainWnd, WM_LBUTTONUP, 0, lp);
+    } else if (c == "fov" && a.size() >= 2) {
+        FovSet(atoi(a[1].c_str()), false);
+    } else if (c == "fovsave" && a.size() >= 2) {
+        FovSet(atoi(a[1].c_str()), true);
+    } else if (c == "fovui" && a.size() >= 2) {
+        if (a[1] == "on") FovUiSetForce(1);
+        else if (a[1] == "off") FovUiSetForce(-1);
+        else FovUiSetForce(0);
+    } else if (c == "mclick" && a.size() >= 3) {
+        // Test hook: move the scripted cursor and press the DirectInput left button for ~120 ms.
+        g_cursor.x = atoi(a[1].c_str()); g_cursor.y = atoi(a[2].c_str());
+        EnterCriticalSection(&g_inCs);
+        g_mouseDown[0] = true;
+        g_vkDown[VK_LBUTTON] = 0x80;
+        g_mouseUpAt[0] = GetTickCount64() + 140;
+        LeaveCriticalSection(&g_inCs);
+        if (g.mainWnd) {
+            LPARAM lp = MAKELPARAM(g_cursor.x, g_cursor.y);
+            PostMessageW(g.mainWnd, WM_MOUSEMOVE, 0, lp);
+            PostMessageW(g.mainWnd, WM_LBUTTONDOWN, MK_LBUTTON, lp);
+        }
+        Log("mclick %d,%d (DirectInput left button 140 ms)", g_cursor.x, g_cursor.y);
     } else {
         Log("cmd: unknown command");
     }

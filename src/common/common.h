@@ -19,6 +19,7 @@ struct Settings {
     int fpsCap = 120;        // 0 = uncapped
     bool vsync = false;      // forced presentation interval (false = immediate, cap does pacing)
     bool horPlus = true;     // Hor+ FOV correction for aspect ratios wider than 16:9
+    int fov = 90;            // horizontal FOV in degrees at 16:9 (70..130); vertical follows from the aspect
     bool hud16x9 = true;     // keep HUD/menus in a 16:9 area
     bool showVersion = true; // small version text overlay
     bool mouseFix = true;    // pass 1-count mouse steps on (the game ignores them; matters at high fps)

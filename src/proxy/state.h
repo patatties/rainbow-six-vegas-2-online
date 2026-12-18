@@ -65,6 +65,18 @@ void DevStart();
 
 // fov.cpp
 void FovUpdate(int w, int h);
+void InstallFovHooks();
+int FovCurrent();
+float FovVerticalDegrees();
+void FovSet(int deg, bool save);
+// fovui.cpp (FOV control in the game's video menu)
+void InstallFovUiHooks();
+void FovUiFrame();
+void FovUiDraw(void* d3dDevice, int bbW, int bbH);
+void FovUiDevLost();
+void FovUiDevReset();
+void FovUiSetForce(int mode);   // 0 auto (video menu), 1 forced on, -1 forced off
+bool FovUiActive();
 void D3DReapplyTraceHooks();
 bool DevCursor(POINT& pt);
 

@@ -6,7 +6,7 @@ Goals: modern resolutions and ultrawide (Hor+ FOV and aspect-correct HUD/menus),
 
 **This repo contains no game files.** You need your own legally obtained copy of the game. No original Ubisoft files are shipped and no copy protection is bypassed.
 
-Status: **v0.1.6** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
+Status: **v0.1.7** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
 
 ## How it works
 
@@ -15,6 +15,7 @@ Status: **v0.1.6** — fresh start on the supplied ISO vanilla (retail 1.00). Wo
 - v0.1.4: the VFS also hooks the file APIs of `wxmsw262u.dll` and `MSVCR80.dll` (the CRT path used by wxWidgets `_wopen`/`_wread`/`_wstat64`), so menu images such as `KellerGame\Splash\Splash.bmp` load from the repack `.bins` instead of failing with "file does not exist".
 - v0.1.5: `--test` is now completely invisible on the desktop: every top-level window (the D3D window and the wxWidgets splash, also via the window APIs of `wxmsw262u.dll`) is placed beyond the right edge of all monitors as a no-activate tool window, and test mode always uses windowed mode. The offscreen window still gets a real D3D9 device (an inactive desktop cannot create one), so automated runs exercise the same rendering path without showing anything on screen (AGENTS.md 8).
 - v0.1.6: the intro movies and the 10 s loading movie (`RainbowRun_MainMenu.bik`) block the game's main thread (the render thread keeps presenting frames), so Windows marks the window "not responding" after 5 s and offers to close the game if the player clicks the black loading screen (exit code `0xCFFFFFFF`). The mod now calls `DisableProcessWindowsGhosting()` so that dialog never appears; the game finishes loading and shows the menu. The VFS also reads ahead in 64 KB blocks for the game's 1 KB `.usdx` streaming reads (tens of thousands of `SetFilePointer`+`ReadFile` calls per package, very slow on OneDrive/HDD storage) and logs slow reads. If the window is hung and Present has stopped for 5 s, the mod dumps every thread's EIP and stack to `r6v2mod.log` once (`HANG:` lines).
+- v0.1.7: ultrawide resolutions in the in-game video menu (the D3D9 adapter-mode list is extended with 2560x1080, 3440x1440, 3840x1080, 5120x1440, 2560x1440 and the current desktop mode; choosing one is adopted, saved in `r6v2mod.ini` and written to the game's ini on the next start). A **Field of View** panel is drawn in the game's Video menu (F7 to adjust, Left/Right or click/drag the slider, R resets to 90; value = horizontal FOV at 16:9, 70-130, vertical FOV follows and stays constant on wider screens via Hor+). The projection hook scales the engine's M00/M11 so the chosen FOV applies live, and the setting is saved in `r6v2mod.ini` (`[display] fov=90`). `--fov N` sets it from the launcher.
 - `R6V2Launcher.exe` checks GitHub Releases at start, verifies SHA-256 against `checksums.txt` and updates its own folder in place. Offline or a bad checksum: the current version just starts.
 - `dinput8.dll` is an optional proxy build for manual installs next to the game exe (not needed normally).
 
@@ -36,7 +37,7 @@ On any other build the game starts without the mod (logged; no crash).
 R6V2Launcher.exe [--vanilla <folder>]
                  [--res WxH] [--mode windowed|borderless|fullscreen]
                  [--windowed] [--borderless] [--fullscreen]
-                 [--fps N] [--vsync on|off] [--hor-plus on|off] [--hud-16x9 on|off]
+                 [--fps N] [--vsync on|off] [--hor-plus on|off] [--fov N] [--hud-16x9 on|off]
                  [--show-version on|off] [--mouse-fix on|off]
                  [--test] [--mute] [--no-input-capture]
                  [--no-inject] [--dll <r6v2mod.dll>] [--timeout <s>] [--no-wait]

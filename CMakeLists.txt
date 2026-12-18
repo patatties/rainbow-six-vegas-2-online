@@ -45,6 +45,7 @@ add_library(r6v2mod SHARED
     src/proxy/iat.cpp
     src/proxy/d3d.cpp
     src/proxy/fov.cpp
+    src/proxy/fovui.cpp
     src/proxy/net.cpp
     src/proxy/netui.cpp
     src/proxy/registry.cpp
@@ -67,6 +68,7 @@ add_library(dinput8 SHARED
     src/proxy/iat.cpp
     src/proxy/d3d.cpp
     src/proxy/fov.cpp
+    src/proxy/fovui.cpp
     src/proxy/net.cpp
     src/proxy/netui.cpp
     src/proxy/registry.cpp

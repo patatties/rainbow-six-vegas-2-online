@@ -284,6 +284,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (a == L"--fps") { s.fpsCap = _wtoi(next().c_str()); if (s.fpsCap < 0) s.fpsCap = 0; changed = true; }
         else if (a == L"--vsync" && OnOff(next(), b)) { s.vsync = b; changed = true; }
         else if (a == L"--hor-plus" && OnOff(next(), b)) { s.horPlus = b; changed = true; }
+        else if (a == L"--fov") { s.fov = _wtoi(next().c_str()); if (s.fov < 70) s.fov = 70; if (s.fov > 130) s.fov = 130; changed = true; }
         else if (a == L"--hud-16x9" && OnOff(next(), b)) { s.hud16x9 = b; changed = true; }
         else if (a == L"--show-version" && OnOff(next(), b)) { s.showVersion = b; changed = true; }
         else if (a == L"--mouse-fix" && OnOff(next(), b)) { s.mouseFix = b; changed = true; }
