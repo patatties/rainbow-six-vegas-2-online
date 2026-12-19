@@ -6,7 +6,7 @@ Goals: modern resolutions and ultrawide (Hor+ FOV and aspect-correct HUD/menus),
 
 **This repo contains no game files.** You need your own legally obtained copy of the game. No original Ubisoft files are shipped and no copy protection is bypassed.
 
-Status: **v0.2.1** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
+Status: **v0.2.2** — fresh start on the supplied ISO vanilla (retail 1.00). Works without Steam or an installer: the launcher starts the game from the vanilla folder and injects the mod in memory. Nothing is written into the vanilla folder (verified).
 
 ## How it works
 
@@ -20,6 +20,7 @@ Status: **v0.2.1** — fresh start on the supplied ISO vanilla (retail 1.00). Wo
 - v0.1.9: Field of View is now an ordinary row in the in-game Video menu, right below the eight native options (same item area, menu font `R6_TXT`, value column, slider and red selection marker), instead of a floating panel. Normal menu navigation: Up/Down reach it from the last option, Left/Right change the value (+-1, Shift +-5), R resets to 90, a click on the row selects it and a click/drag on the slider sets the value. The old F7 focus toggle and the hover/glitchy mouse-over behaviour are gone; mouse moves that are not a drag are passed straight to the game. The row appears exactly while the game's Video page is open (hooked page constructor/event + destructor). Value still applies live via the projection hook and is saved in `r6v2mod.ini` `[display] fov`.
 - v0.2.0: Field of View is now a real native option in the in-game Video menu instead of a drawn overlay row. The Magma video list (`Lst_Options` on the `P_VideoPC` page) gets a 10th native item right below BLUR QUALITY, through the engine's own list API, so the native list widget draws it, highlights it, scrolls it and handles mouse hover/click exactly like the built-in rows. Enter or a click opens the normal native chooser popup, filled with 70-130 in steps of 10 (the current value preselected); picking a value applies it live through the projection hook and saves it in `r6v2mod.ini` (`[display] fov`). There is no own drawing and no own keyboard/mouse hook any more (the v0.1.9 overlay row that made RESOLUTION/other rows race and left a stuck row is gone).
 - v0.2.1: the Field of View setting now actually changes the gameplay view. The projection hook from v0.1.7-v0.2.0 patched a matrix helper (RVA `0x1E6580`) that the gameplay renderer never calls, so the value was saved and shown in the menu but had no effect in a level. The real gameplay perspective matrix is built by the engine function at RVA `0x311860`; the scene-view setup (`0x8B1B60`) calls it with the camera's vertical FOV (vanilla gameplay camera: 45 degrees, written by the virtual FOV getter). The mod now patches that call (RVA `0x8B1E7A`) and converts the setting (horizontal degrees at 16:9) to the vertical half-FOV the builder expects, keeping any engine zoom (aim/scope) relative to the vanilla vertical FOV. Look/movement, HUD and the native Video-menu row are unchanged; the chosen value still applies live and is saved in `r6v2mod.ini`.
+- v0.2.2: `--extract-only` option for TwoFly's UPDATE: the launcher runs the self-updater (installs a newer release in place and restarts itself with the same options) and then exits with code 0 without starting the game. It does not need `--test` and does not need the vanilla folder or a config, so updating works headless and on a PC without the game. `twofly.json` lists it as `args.extract_only`.
 - `R6V2Launcher.exe` checks GitHub Releases at start, verifies SHA-256 against `checksums.txt` and updates its own folder in place. Offline or a bad checksum: the current version just starts.
 - `dinput8.dll` is an optional proxy build for manual installs next to the game exe (not needed normally).
 
@@ -45,7 +46,7 @@ R6V2Launcher.exe [--vanilla <folder>]
                  [--show-version on|off] [--mouse-fix on|off]
                  [--test] [--mute] [--no-input-capture]
                  [--no-inject] [--dll <r6v2mod.dll>] [--timeout <s>] [--no-wait]
-                 [--prepare-only] [--diag] [--no-update] [--postpone-updates on|off]
+                 [--prepare-only] [--extract-only] [--diag] [--no-update] [--postpone-updates on|off]
                  [--no-steam-net] [--steam-net on|off] [+connect_lobby <id>]
                  [-- extra game args]
 ```

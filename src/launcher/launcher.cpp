@@ -15,7 +15,7 @@
 //                    [--no-update] [--postpone-updates on|off] [--update-api <url>]
 //                    [--no-steam-net] [--steam-net on|off] [+connect_lobby <id>]
 //                    [--connect-lobby <id>] [--lan-broadcast-fix on|off]
-//                    [--net-log on|off] [--diag] [-- extra game args]
+//                    [--net-log on|off] [--diag] [--extract-only] [-- extra game args]
 //
 // Vanilla folder detection, in order:
 //   1. --vanilla <folder> / --game-dir <folder>   (folder containing Binaries\R6Vegas2_Game.exe)
@@ -260,6 +260,7 @@ int wmain(int argc, wchar_t** argv) {
 
     Settings s = LoadSettings();
     bool changed = false, test = false, mute = false, noCapture = false, wait = true, prepareOnly = false, inject = true;
+    bool extractOnly = false;
     std::wstring gameDir, shotDir, shotAt, extra, dll, netLog, bcastFix, bcastLoop, vfsExe;
     bool diag = false;
     DWORD timeoutS = 0;
@@ -309,6 +310,7 @@ int wmain(int argc, wchar_t** argv) {
         else if (a == L"--update-api") upd.api = next();
         else if (a == L"--postpone-updates" && OnOff(next(), b)) postpone = b ? 1 : 0;
         else if (a == L"--prepare-only") prepareOnly = true;
+        else if (a == L"--extract-only") extractOnly = true;
         else if (a == L"--diag") { diag = true; upd.enabled = false; upd.why = L"--diag"; }
         else if (a == L"--screenshot-dir") shotDir = next();
         else if (a == L"--screenshot-at") shotAt = next();
@@ -343,6 +345,8 @@ int wmain(int argc, wchar_t** argv) {
         int code = 0;
         if (RunUpdater(upd, allArgs, code) == UpdateResult::Relaunched) return code;
     }
+    // TwoFly runs "R6V2Launcher.exe --test --extract-only" on UPDATE: install the update (if any), never start the game.
+    if (extractOnly) { Out(L"--extract-only: not starting the game"); return 0; }
 
     std::wstring vdir = FindVanilla(gameDir);
     if (vdir.empty())
