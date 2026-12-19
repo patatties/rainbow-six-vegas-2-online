@@ -68,6 +68,7 @@ Rainbow Six Vegas 2 Online v$Version - fresh start on the ISO vanilla (retail 1.
 - v0.1.9: Field of View is a normal option row in the in-game Video menu (below the eight native options, same style, normal Up/Down/Left/Right and click/drag slider; no F7 toggle, no floating panel, no mouse-over glitch).
 - v0.2.0: Field of View is now a real native option in the in-game Video menu: a 10th native list item right below BLUR QUALITY, with the same native font, red selection highlight, mouse hover/click and chooser popup as the built-in rows (70-130 in steps of 10, picked value applies live and is saved in r6v2mod.ini). The old drawn overlay row and its own input hook are gone, so clicking RESOLUTION (or any row) no longer makes the screen race or leave a stuck row.
 - v0.2.1: the Field of View option now actually changes the gameplay view: the projection hook is patched onto the real gameplay perspective builder (RVA 0x311860, called by the scene-view setup at 0x8B1B60) instead of the unused matrix helper, converting the setting (horizontal degrees at 16:9) to the engine's vertical half-FOV and keeping aim/scope zoom relative to the vanilla 45 degree camera; the HUD and menus stay correct.
+- v0.2.2: --extract-only option: runs the self-updater and exits 0 without starting the game (used by TwoFly UPDATE on the mod launcher); works without --test, vanilla folder or ini config.
 "@
     $files = $assets + "checksums.txt"
     $paths = $files | ForEach-Object { Join-Path $out $_ }
