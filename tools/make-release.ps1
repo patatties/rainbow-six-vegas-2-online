@@ -1,8 +1,9 @@
 # Builds the release assets for a mod version (release-sub-agent tool).
-# Usage: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 0.1.0] [-CreateRelease]
+# Usage: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 0.1.0] [-CreateRelease] [-SignTool <sign.ps1>]
 param(
     [string]$Version = "",
-    [switch]$CreateRelease
+    [switch]$CreateRelease,
+    [string]$SignTool = "C:\DEV\GamesDev\twofly\tools\sign.ps1"
 )
 $ErrorActionPreference = "Stop"
 $mod = Split-Path -Parent $PSScriptRoot
@@ -16,6 +17,20 @@ if (Test-Path $out) { Remove-Item $out -Recurse -Force }
 New-Item -ItemType Directory -Path $out | Out-Null
 $stage = Join-Path $out "stage"
 New-Item -ItemType Directory -Path $stage | Out-Null
+
+# Our own programs are signed right after the build, before anything is packed or hashed: every byte written to them
+# later breaks the signature. steam_api.dll is Valve's and has Valve's signature. The local repack (build-repack.ps1)
+# takes the same signed files, so run this first.
+$own = "$build\R6V2Launcher.exe", "$build\r6v2mod.dll", "$build\r6v2net.exe", "$repackBuild\r6v2stub.exe"
+foreach ($f in $own) {
+    $v = (Get-Item -LiteralPath $f).VersionInfo.ProductVersion
+    if ($v -ne $Version) { throw "$f says version $v, not ${Version}: build mod and repack first" }
+}
+$todo = @($own | Where-Object { (Get-AuthenticodeSignature -LiteralPath $_).Status -ne "Valid" })
+if ($todo) {
+    & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $SignTool @todo
+    if ($LASTEXITCODE) { throw "signing failed or is not set up (exit $LASTEXITCODE): no release without signatures" }
+}
 
 foreach ($f in "R6V2Launcher.exe", "r6v2mod.dll", "r6v2net.exe") {
     Copy-Item (Join-Path $build $f) $stage
@@ -69,6 +84,7 @@ Rainbow Six Vegas 2 Online v$Version - fresh start on the ISO vanilla (retail 1.
 - v0.2.0: Field of View is now a real native option in the in-game Video menu: a 10th native list item right below BLUR QUALITY, with the same native font, red selection highlight, mouse hover/click and chooser popup as the built-in rows (70-130 in steps of 10, picked value applies live and is saved in r6v2mod.ini). The old drawn overlay row and its own input hook are gone, so clicking RESOLUTION (or any row) no longer makes the screen race or leave a stuck row.
 - v0.2.1: the Field of View option now actually changes the gameplay view: the projection hook is patched onto the real gameplay perspective builder (RVA 0x311860, called by the scene-view setup at 0x8B1B60) instead of the unused matrix helper, converting the setting (horizontal degrees at 16:9) to the engine's vertical half-FOV and keeping aim/scope zoom relative to the vanilla 45 degree camera; the HUD and menus stay correct.
 - v0.2.2: --extract-only option: runs the self-updater and exits 0 without starting the game (used by TwoFly UPDATE on the mod launcher); works without --test, vanilla folder or ini config.
+- v0.2.3: our own programs are signed. The repack exe is now the signed starter itself: its mod part and index moved to "Rainbow Six Vegas 2.dat" next to it (the first start after the update does this by itself). Keep that file together with the exe and the .bin files.
 "@
     $files = $assets + "checksums.txt"
     $paths = $files | ForEach-Object { Join-Path $out $_ }
