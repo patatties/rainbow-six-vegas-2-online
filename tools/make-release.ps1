@@ -1,5 +1,6 @@
 # Builds the release assets for a mod version (release-sub-agent tool).
 # Usage: powershell -ExecutionPolicy Bypass -File tools\make-release.ps1 [-Version 0.1.0] [-CreateRelease] [-SignTool <sign.ps1>]
+# Right after the GitHub release, never before it, put the same release on the signed update list: python C:\DEV\GamesDev\_tools\r2\updates.py publish rainbow-six-vegas-2-online
 param(
     [string]$Version = "",
     [switch]$CreateRelease,

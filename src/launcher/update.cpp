@@ -1,6 +1,7 @@
 // Self-updater of the mod (AGENTS.md section 6). Own code, MIT licence.
 //
-// At start: GET <api>/repos/patatties/rainbow-six-vegas-2-online/releases/latest (3 s timeout).
+// At start: the signed update list (common/updatelist.h), else GET <api>/repos/patatties/rainbow-six-vegas-2-online/releases/latest;
+// the files come from the same place. Silent or slow servers cost a start about 9 s at most, in all (common/webget.h).
 // Newer release -> download checksums.txt and the mod package (rainbow-six-vegas-2-online-*.zip) to
 // Documents\My Games\<title>\cache\update\, check the SHA-256 against checksums.txt (mismatch: nothing
 // is installed), unpack it next to the download, then replace the files in the launcher's own folder
@@ -16,7 +17,8 @@
 //     therefore left alone here (the stub owns that folder).
 #include "../common/common.h"
 #include "update.h"
-#include <winhttp.h>
+#include "../common/webget.h"
+#include <cstdarg>
 #include <map>
 #include <vector>
 
@@ -27,51 +29,14 @@ void Out(const wchar_t* fmt, ...);
 static const wchar_t* kReleasePath = L"/repos/patatties/rainbow-six-vegas-2-online/releases/latest";
 static const char* kZipPrefix = "rainbow-six-vegas-2-online";
 
-static bool HttpGet(const std::wstring& url, DWORD timeoutMs, std::string& body, DWORD& status, std::wstring& err) {
-    URL_COMPONENTS uc{sizeof uc};
-    wchar_t host[256], path[2048];
-    uc.lpszHostName = host;
-    uc.dwHostNameLength = 256;
-    uc.lpszUrlPath = path;
-    uc.dwUrlPathLength = 2048;
-    if (!WinHttpCrackUrl(url.c_str(), 0, 0, &uc)) { err = L"bad url"; return false; }
-    HINTERNET ses = WinHttpOpen(L"r6v2-launcher/" _CRT_WIDE(MOD_VERSION), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                                WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0);
-    if (!ses) { err = L"WinHttpOpen " + std::to_wstring(GetLastError()); return false; }
-    WinHttpSetTimeouts(ses, (int)timeoutMs, (int)timeoutMs, (int)timeoutMs, (int)timeoutMs);
-    HINTERNET con = WinHttpConnect(ses, host, uc.nPort, 0);
-    HINTERNET req = con ? WinHttpOpenRequest(con, L"GET", path, nullptr, WINHTTP_NO_REFERER, WINHTTP_DEFAULT_ACCEPT_TYPES,
-                                             uc.nScheme == INTERNET_SCHEME_HTTPS ? WINHTTP_FLAG_SECURE : 0)
-                        : nullptr;
-    bool ok = false;
-    status = 0;
-    if (req) {
-        const wchar_t* hdr = L"Accept: application/vnd.github+json, application/octet-stream\r\n";
-        if (WinHttpSendRequest(req, hdr, (DWORD)-1L, WINHTTP_NO_REQUEST_DATA, 0, 0, 0) && WinHttpReceiveResponse(req, nullptr)) {
-            DWORD sz = sizeof status;
-            WinHttpQueryHeaders(req, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_HEADER_NAME_BY_INDEX,
-                                &status, &sz, WINHTTP_NO_HEADER_INDEX);
-            ok = true;
-            for (;;) {
-                DWORD avail = 0;
-                if (!WinHttpQueryDataAvailable(req, &avail)) { ok = false; break; }
-                if (!avail) break;
-                size_t o = body.size();
-                body.resize(o + avail);
-                DWORD got = 0;
-                if (!WinHttpReadData(req, &body[o], avail, &got)) { ok = false; break; }
-                body.resize(o + got);
-                if (body.size() > (128u << 20)) { ok = false; break; }
-            }
-        }
-        if (!ok) err = L"network error " + std::to_wstring(GetLastError());
-    } else {
-        err = L"connect error " + std::to_wstring(GetLastError());
-    }
-    if (req) WinHttpCloseHandle(req);
-    if (con) WinHttpCloseHandle(con);
-    WinHttpCloseHandle(ses);
-    return ok;
+static const wchar_t* kAgent = L"r6v2-launcher/" _CRT_WIDE(MOD_VERSION);
+static void ListLog(const char* fmt, ...) {
+    char b[512];
+    va_list a;
+    va_start(a, fmt);
+    vsnprintf(b, sizeof b, fmt, a);
+    va_end(a);
+    Out(L"update: %S", b);
 }
 
 static std::string JsonString(const std::string& j, size_t& pos, const char* key) {
@@ -230,17 +195,15 @@ UpdateResult RunUpdater(const UpdateOptions& o, const std::vector<std::wstring>&
     if (!CoreVersion(MOD_VERSION, cur)) { Out(L"update: own version %S not understood", MOD_VERSION); return UpdateResult::Continue; }
 
     std::wstring url = o.api + kReleasePath;
-    std::string body;
-    DWORD status = 0;
-    std::wstring err;
+    webget::Answer a;
     DWORD t0 = GetTickCount();
-    // 2.5 s per WinHTTP phase: an unreachable host gives up after about 3 s in total
-    if (!HttpGet(url, 2500, body, status, err)) {
-        Out(L"update: GitHub not reachable (%s after %lu ms); starting the current version", err.c_str(), GetTickCount() - t0);
+    if (!webget::Latest(MyGamesDir() + L"cache", url, o.api != UpdateOptions().api, kAgent, ListLog, a)) {
+        if (a.status == 404) Out(L"update: no release published yet (404); starting the current version");
+        else if (a.ok) Out(L"update: HTTP %lu; starting the current version", a.status);
+        else Out(L"update: no answer (error %lu after %lu ms); starting the current version", a.error, GetTickCount() - t0);
         return UpdateResult::Continue;
     }
-    if (status == 404) { Out(L"update: no release published yet (404); starting the current version"); return UpdateResult::Continue; }
-    if (status != 200) { Out(L"update: HTTP %lu; starting the current version", status); return UpdateResult::Continue; }
+    const std::string body = a.body;
     size_t pos = 0;
     std::string tag = JsonString(body, pos, "tag_name");
     int rel[3];
@@ -266,13 +229,12 @@ UpdateResult RunUpdater(const UpdateOptions& o, const std::vector<std::wstring>&
     if (!assets.count("checksums.txt")) { Out(L"update: release %S has no checksums.txt; not installing", tag.c_str()); return UpdateResult::Continue; }
 
     auto get = [&](const std::string& name, std::string& out) {
-        DWORD st = 0;
-        std::wstring e;
-        out.clear();
-        if (!HttpGet(Widen(assets[name]), 60000, out, st, e) || st != 200) {
-            Out(L"update: download of %S failed (%s, HTTP %lu); starting the current version", name.c_str(), e.c_str(), st);
+        webget::Answer f;
+        if (!webget::File(Widen(assets[name]), 128u << 20, name == "checksums.txt", kAgent, ListLog, f)) {
+            Out(L"update: download of %S failed (error %lu, HTTP %lu); starting the current version", name.c_str(), f.error, f.status);
             return false;
         }
+        out = std::move(f.body);
         return true;
     };
     std::string sums, zip;

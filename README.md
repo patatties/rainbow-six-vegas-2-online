@@ -2,7 +2,7 @@
 
 Modernisation of *Tom Clancy's Rainbow Six Vegas 2* (2008) as a mod on top of the vanilla game, for the launcher **TwoFly**.
 
-Goals: modern resolutions and ultrawide (Hor+ FOV and aspect-correct HUD/menus), high framerates with a frame cap and mouse-step fix, DPI awareness, all settings and saves in `Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\`, LAN plus internet multiplayer via Steam (lobby browser, F8 menu), and automatic updates via GitHub Releases.
+Goals: modern resolutions and ultrawide (Hor+ FOV and aspect-correct HUD/menus), high framerates with a frame cap and mouse-step fix, DPI awareness, all settings and saves in `Documents\My Games\Tom Clancy's Rainbow Six Vegas 2\`, LAN plus internet multiplayer via Steam (lobby browser, F8 menu), and automatic updates (a signed update list on Cloudflare first, GitHub Releases second).
 
 **This repo contains no game files.** You need your own legally obtained copy of the game. No original Ubisoft files are shipped and no copy protection is bypassed.
 
