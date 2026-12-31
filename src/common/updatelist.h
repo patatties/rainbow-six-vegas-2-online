@@ -45,8 +45,12 @@ inline std::string Env(const wchar_t* n) {   // ASCII only
 }
 inline std::wstring Wide(const std::string& s) { return std::wstring(s.begin(), s.end()); }   // ASCII only
 inline bool Local(const std::string& u) { return u.compare(0, 17, "http://127.0.0.1:") == 0; }
+#if UPDATE_LIST_TESTS
 inline std::string TestAddress() { std::string t = Env(L"COD2O_TEST_UPDATES"); return Local(t) && t.back() == '/' ? t : std::string(); }
-inline bool Off() { return TestAddress().empty() && !(Env(L"COD2O_TEST_UPDATE_URL") + Env(L"COD2O_PRELAUNCHER_FEED")).empty(); }
+#else
+inline std::string TestAddress() { return {}; }
+#endif
+
 
 // COD2O_TEST_UNREACHABLE=<part of a server name>[;<part>] (tests): as if those servers were gone.
 inline bool Blocked(const std::wstring& host) {
@@ -123,7 +127,7 @@ inline void WriteAll(const std::wstring& dir, const wchar_t* name, const std::st
 // the game is the launcher, the prelauncher and the launcher again).
 inline bool Load(const std::wstring& dir, const GetFn& get, LogFn log) {
     State& s = S(); if (s.tried) return s.good;
-    s.tried = true; if (Off() || dir.empty()) return false;
+    s.tried = true; if (dir.empty()) return false;
     const std::string key = TestAddress().empty() ? kPublicKey : Env(L"COD2O_TEST_UPDATES_KEY"), first = TestAddress().empty() ? kAddress : TestAddress();
     unsigned age = 1000000; const char* why = ""; Json old, now;
     auto baseOf = [&](const Json& l) { std::string b = l.Str("base"); return (b.compare(0, 8, "https://") == 0 || (Local(b) && Local(first))) && b.back() == '/' && b.size() < 200 ? b : first; };
@@ -208,7 +212,7 @@ inline bool Get(const std::wstring& url, size_t maxBytes, const GetFn& get, LogF
         if (ok && body.size() == f.size && ShaHex(body) == f.sha) { log("updates: %s %s from the list's address, SHA-256 is right", f.name.c_str(), f.version.c_str()); return true; }
         log("updates: %s %s is not right there (%zu of %llu bytes), GitHub is next", f.name.c_str(), f.version.c_str(), body.size(), (unsigned long long)f.size);
     }
-    const std::string t = Env(L"COD2O_TEST_UPDATES_GITHUB"); body.clear();
+    const std::string t = TestAddress().empty() ? "" : Env(L"COD2O_TEST_UPDATES_GITHUB"); body.clear();
     return get(!TestAddress().empty() ? Wide(t + f.name) : url, maxBytes, body) && body.size() == f.size && ShaHex(body) == f.sha;
 }
 // An address that Feed() made (the callers check where a file comes from).
